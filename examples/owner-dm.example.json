@@ -1,0 +1,35 @@
+{
+  "mattermost_url": "https://mattermost.example.invalid",
+  "mattermost_token_env": "MATTERMOST_OWNER_BOT_TOKEN",
+  "bot_name": "private-agent",
+  "owner_user_id": "hhhhhhhhhhhhhhhhhhhhhhhhhh",
+  "dm_channel_id": "dddddddddddddddddddddddddd",
+  "state_path": "/path/to/private/owner-dm.sqlite",
+  "project_channel_id": "cccccccccccccccccccccccccc",
+  "project_verify_token_env": "MATTERMOST_PROJECT_VERIFY_TOKEN",
+  "project_human_ids": [
+    "hhhhhhhhhhhhhhhhhhhhhhhhhh"
+  ],
+  "queue_path": "/path/to/project-requests.sqlite",
+  "approval_aliases": [
+    "mix-notes"
+  ],
+  "sources": {
+    "mix-notes": {
+      "directory": "/path/to/approved/mix-notes",
+      "files": [
+        "summary.md",
+        "figures/metadata.json"
+      ]
+    },
+    "owner-notes": {
+      "file": "/path/to/approved/owner-notes.md"
+    }
+  },
+  "backend": {
+    "kind": "hermes",
+    "url": "http://127.0.0.1:8643",
+    "model": "hermes-agent",
+    "token_env": "HERMES_OWNER_PROFILE_KEY"
+  }
+}

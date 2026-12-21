@@ -1,0 +1,9 @@
+{
+  "approval_requests": {
+    "queue_path": "/path/to/project-requests.sqlite",
+    "aliases": [
+      "mix-notes"
+    ],
+    "ttl_seconds": 900
+  }
+}
