@@ -1,0 +1,20 @@
+{
+  "mattermost_url": "https://mattermost.example.invalid",
+  "mattermost_token_env": "MATTERMOST_BOT_TOKEN",
+  "bot_name": "hermes-peer",
+  "channel_id": "cccccccccccccccccccccccccc",
+  "human_ids": [
+    "hhhhhhhhhhhhhhhhhhhhhhhhhh"
+  ],
+  "peers": {
+    "aaaaaaaaaaaaaaaaaaaaaaaaaa": "pi-peer"
+  },
+  "state_path": "/path/to/private/hermes-state.sqlite",
+  "reference_path": "examples/synthetic-reference.txt",
+  "backend": {
+    "kind": "hermes",
+    "url": "http://127.0.0.1:8642",
+    "model": "hermes-agent",
+    "token_env": "HERMES_PILOT_KEY"
+  }
+}

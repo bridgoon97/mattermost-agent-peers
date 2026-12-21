@@ -1,0 +1,1 @@
+This is a wholly invented audio pipeline. Analysis uses a 20 ms frame at 16 kHz (320 samples); hop length is 160 samples.

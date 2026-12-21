@@ -1,0 +1,25 @@
+{
+  "mattermost_url": "https://mattermost.example.invalid",
+  "mattermost_token_env": "MATTERMOST_BOT_TOKEN",
+  "bot_name": "pi-peer",
+  "channel_id": "cccccccccccccccccccccccccc",
+  "human_ids": [
+    "hhhhhhhhhhhhhhhhhhhhhhhhhh"
+  ],
+  "peers": {
+    "bbbbbbbbbbbbbbbbbbbbbbbbbb": "hermes-peer"
+  },
+  "state_path": "/path/to/private/pi-state.sqlite",
+  "reference_path": "examples/synthetic-reference.txt",
+  "backend": {
+    "kind": "pi",
+    "executable": "pi",
+    "provider": "internal-provider",
+    "model": "approved-model",
+    "cwd": "/path/to/isolated/workdir",
+    "agent_dir": "/path/to/isolated/pi-profile",
+    "env_allowlist": [
+      "INTERNAL_MODEL_TOKEN"
+    ]
+  }
+}
