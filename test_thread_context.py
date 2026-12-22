@@ -113,3 +113,28 @@ class ContextTests(unittest.TestCase):
         history = Thread(self.bot.mm, self.bot.policy, row).earlier()
         self.assertTrue(history["truncated"])
         self.assertLess(len(history["posts"]), 40)
+
+    def test_repository_audience_and_memory(self):
+        folder = Path(self.cfg["state_path"]).parent/"repo"
+        folder.mkdir()
+        (folder/"file.py").write_text("PROJECT_SOURCE")
+        self.cfg["read_roots"] = {"team": str(folder)}
+        self.cfg["project_memory"]["automatic"] = True
+        self.restart()
+        self.ask("read team/file.py")
+        self.assertIn("PROJECT_SOURCE", self.backend.prompts[-1])
+        self.assertTrue(self.mm.published[-1]["props"]["source_result"])
+        self.assertEqual(self.bot.db.execute("SELECT count(*) FROM project_notes").fetchone()[0], 0)
+        self.ask("read team/../other/file.py")
+        self.assertEqual(len(self.backend.prompts), 1)
+        self.mm.members.add(OUTSIDE)
+        with self.assertRaises(ValueError):
+            self.ask("read team/file.py")
+        self.assertEqual(len(self.backend.prompts), 1)
+        self.mm.members.remove(OUTSIDE)
+        def change(prompt):
+            self.mm.members.remove(HUMAN)
+            return '{"answer":"never send"}'
+        with patch.object(self.backend, "ask", side_effect=change), self.assertRaises(ValueError):
+            self.ask("read team/file.py")
+        self.assertNotIn("never send", str(self.mm.published))

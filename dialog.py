@@ -90,8 +90,6 @@ class Dialog(OwnerDM):
     def configure(self, cfg, role, options):
         self.browser = None
         if "read_roots" in options:
-            if role != "owner":
-                raise ValueError("Owner only")
             self.browser = owner_files.Browser(options["read_roots"])
         self.native = options.get("native_tools")
         if self.native is not None:
@@ -139,6 +137,8 @@ class Dialog(OwnerDM):
             if hasattr(self, "recall") and (not isinstance(exc, HTTPError) or exc.code in (403, 404)):
                 self.db.execute("DELETE FROM turns")
                 self.db.execute("DELETE FROM pending")
+                if getattr(self, "browser", None):
+                    self.browser.expire(True)
                 self.db.commit()
             raise
 
@@ -146,7 +146,7 @@ class Dialog(OwnerDM):
         self.check_dm()
         same_post(self.mm, self.current)
 
-    def charge(self, text, units):
+    def charge(self, text, units, turn=0):
         now = int(time.time())
         topic = digest(text)
         self.db.execute("DELETE FROM charges WHERE stamp<=?", (now-3600,))
@@ -156,7 +156,7 @@ class Dialog(OwnerDM):
                     "SELECT 1 FROM charges WHERE topic=? AND stamp>?", (topic, now-300)).fetchone())):
             self.db.commit()
             raise ValueError("Budget or duplicate question")
-        self.db.execute("INSERT INTO charges VALUES(?,?,?,?)", (self.current["id"], now, topic, units))
+        self.db.execute("INSERT INTO charges VALUES(?,?,?,?)", (self.current["id"]+":"+str(turn), now, topic, units))
         self.db.commit()
 
     def deliver(self, text, **extra):
@@ -225,6 +225,51 @@ class Dialog(OwnerDM):
         self.db.commit()
         return root, step, seed
 
+    def browse(self, text, post, chain):
+        scope = (self.owner, self.channel, chain[0] if chain else None)
+        def verify():
+            self.verify()
+            if not -1000 <= time.time()*1000-post["create_at"] < 180000:
+                raise ValueError("Expired request")
+            if chain:
+                same_post(self.mm, chain[2])
+                if time.time()*1000-chain[2]["create_at"] >= 180000:
+                    raise ValueError("Expired consultation")
+
+        counter = 0
+        def ask(prompt):
+            nonlocal counter
+            counter += 1
+            self.charge(text+"#"+str(counter), len(prompt.encode()), counter)
+            return model_object(self.backend.ask(prompt))
+
+        if not -1000 <= time.time()*1000-post["create_at"] < 180000:
+            return True
+        verify()
+        action = owner_files.ACTION.fullmatch(text)
+        result = None
+        if action:
+            try:
+                task, content = self.browser.query(action, scope)
+            except (OSError, ValueError):
+                task, content = owner_files.DENIED, None
+            if content is not None:
+                verify()
+                result = ask(INSTRUCTIONS + json.dumps(dict(question=task, untrusted_owner_text=content),
+                                                        ensure_ascii=False)).get("answer")
+                if not isinstance(result, str) or not result.strip():
+                    result = owner_files.DENIED
+            elif task != owner_files.HELP or not self.browser.aliases:
+                result = task
+        if result is None:
+            result = self.browser.agent(text, scope, verify, ask)
+        if result is None:
+            return False
+        verify()
+        extra = dict(root_id=chain[0], props={"dialog_done": True}) if chain else {}
+        self.deliver(result, **extra)
+        return True
+
     def handle(self, post):
         props = post.get("props") or {}
         if (post.get("user_id") != self.owner or post.get("channel_id") != self.channel
@@ -249,24 +294,6 @@ class Dialog(OwnerDM):
             return super().handle(post)
         self.db.execute("INSERT INTO seen VALUES(?)", (ident,))
         self.db.commit()
-        action = owner_files.ACTION.fullmatch(text) if self.browser else None
-        if action and not management(text):
-            if attached or props or not 0 <= time.time()*1000-post["create_at"] < 180000:
-                return
-            try:
-                task, content = self.browser.query(action)
-            except (OSError, ValueError):
-                return self.deliver(owner_files.DENIED)
-            if content is None:
-                return self.deliver(task)
-            prompt = INSTRUCTIONS + json.dumps(dict(question=task, untrusted_owner_text=content),
-                                               ensure_ascii=False)
-            self.charge(text, len(prompt.encode()))
-            self.verify()
-            answer = model_object(self.backend.ask(prompt)).get("answer")
-            if isinstance(answer, str) and answer.strip():
-                return self.deliver(answer)
-            return
         chain = self.bot_turn(post) if self.peer else None
         if self.peer and not chain:
             return
@@ -288,6 +315,9 @@ class Dialog(OwnerDM):
             if share and self.files:
                 file_id = self.files.send(turn, share[1])
                 self.deliver("Approved output", file_ids=[file_id])
+            return
+        if (self.browser and not attached and (not props or chain)
+                and self.browse(text, post, chain)):
             return
         context = self.recall.context(self, chain[0] if chain else None) if not attached else {}
         data = dict(session=self.role, context=context, question=text)

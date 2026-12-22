@@ -79,7 +79,7 @@ def start(root, base):
                     raise RuntimeError((root/"server.log").read_text()[-1400:])
                 print(url, marker, flush=True)
                 import select
-                if select.select([sys.stdin], [], [], 240)[0] and sys.stdin.readline().strip() == "pause":
+                if select.select([sys.stdin], [], [], 360)[0] and sys.stdin.readline().strip() == "pause":
                     server.send_signal(signal.SIGSTOP)
                     try:
                         time.sleep(21)

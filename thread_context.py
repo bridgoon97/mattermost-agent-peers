@@ -88,6 +88,8 @@ class Thread:
         rows = []
         budget = 24000
         for row in sorted(records.values(), key=stamp, reverse=True):
+            if (row.get("props") or {}).get("source_result"):
+                continue
             if row["create_at"] <= self.reset_at or row["user_id"] not in self.allowed or not safe(row):
                 continue
             entry = {k: row[k] for k in ("id", "user_id", "create_at", "message")}

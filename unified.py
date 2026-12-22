@@ -33,7 +33,7 @@ def routes(cfg):
     channels, people, bots = set(), set(), {}
     if project is not None:
         if set(project) - {"channel_id", "human_ids", "peers", "reference_path",
-                           "project_search", "project_files", "project_memory", "approval_requests", "runtime"}:
+                           "read_roots", "project_search", "project_files", "project_memory", "approval_requests", "runtime"}:
             raise ValueError("Unexpected project privilege")
         channel = checked(ID, project["channel_id"])
         channels.add(channel)
@@ -47,9 +47,9 @@ def routes(cfg):
         if item is not cfg["owner"] and role not in ("human", "bot"):
             raise ValueError("Invalid DM role")
         allowed = {"user_id", "channel_id", "ttl_seconds", "automatic", "calls_per_hour",
-                   "search", "files", "runtime", "budget"}
+                   "search", "files", "runtime", "budget", "read_roots"}
         if role == "owner":
-            allowed.update({"sources", "native_tools", "read_roots"})
+            allowed.update({"sources", "native_tools"})
         else:
             allowed.add("kind")
             if role == "bot":
@@ -132,6 +132,8 @@ def worker(route, profile, bots, ready, start, stop):
         start.wait()
         while not stop.is_set():
             try:
+                if session.browser:
+                    session.browser.expire()
                 session.poll()
             except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError) as error:
                 print(role, "poll failed", type(error).__name__, file=sys.stderr, flush=True)
@@ -142,6 +144,8 @@ def worker(route, profile, bots, ready, start, stop):
         stop.set()
     finally:
         if session is not None:
+            if getattr(session, "browser", None):
+                session.browser.expire(True)
             if role == "project" and session.requests:
                 session.requests.db.close()
             if role != "project" and session.queue is not None:

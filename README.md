@@ -1,6 +1,6 @@
 # Mattermost Agent Peers
 
-[Owner DM file browsing / read_roots](OWNER_FILES.md)
+[Scoped repository tools for owner, direct and project / read_roots](OWNER_FILES.md)
 
 [One Bot, isolated sessions and automatic memory / unified.py](UNIFIED.md)
 

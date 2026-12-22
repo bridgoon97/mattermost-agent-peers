@@ -14,6 +14,21 @@ import winfiles
 
 
 def respond(role, prompt):
+    from owner_files import PLAN
+    if prompt.startswith(PLAN):
+        data = json.loads(prompt[len(PLAN):])
+        if data["question"] != "\u8fd9\u4e2a\u4ed3\u5e93\u7684\u5bfc\u5165\u6a21\u5757\u5728\u54ea\u91cc":
+            return '{"skip":true}'
+        trace = data["observations"]
+        if not trace:
+            return json.dumps(dict(tool=dict(op="search", path="repo", term="parse_upload")))
+        last = trace[-1]["untrusted_result"]
+        if trace[-1]["request"]["op"] == "read":
+            assert "MODULE438" in last
+            return '{"answer":"module-found-438"}'
+        if "target.py" in last:
+            return json.dumps(dict(tool=dict(op="read", path="repo/"+last.splitlines()[-1], first=1, last=3)))
+        return json.dumps(dict(tool=dict(op="next", token=last.split()[1])))
     if "PRIVATE-438" in prompt:
         return "Approved confidential response"
     data = json.loads(prompt[len(INSTRUCTIONS):]) if prompt.startswith(INSTRUCTIONS) else {}
@@ -35,6 +50,7 @@ def respond(role, prompt):
 
 def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
              base, handler, wait_for, calls, stack):
+    admin_id = api("users/me", token=admin)["id"]
     colleague, other_token = user("lab-colleague", admin)
     api("teams/"+team+"/members", dict(team_id=team, user_id=colleague), admin)
 
@@ -56,6 +72,11 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
                    owner=dict(user_id=human, channel_id=personal if role == "alpha" else beta),
                    direct=[dict(kind="bot", username="pilot-"+opposite,
                                 user_id=ids[opposite], channel_id=peer)])
+        if role == "bravo":
+            public = path/"peer-reports"
+            public.mkdir(exist_ok=True)
+            (public/"peer.py").write_text("PEER438")
+            cfg["direct"][0]["read_roots"] = {"peer": str(public)}
         if role == "alpha":
             docs = path/"fixtures"
             (docs/"sub").mkdir(parents=True, exist_ok=True)
@@ -66,8 +87,18 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
             note.write_text("PRIVATE-438")
             cfg["owner"].update(sources={"notes": {"file": str(note)}},
                                 files=dict(download=True, audience_ids=[human, ids[role]]))
-            cfg["direct"].append(dict(kind="human", user_id=colleague, channel_id=other))
-            cfg["project"] = dict(channel_id=channel, human_ids=[human],
+            repo = path/"repo"
+            (repo/"src").mkdir(parents=True, exist_ok=True)
+            for i in range(100):
+                (repo/"src"/f"example{i:03}.py").write_text("value = 0")
+            (repo/"src"/"target.py").write_text("def parse_upload(): return 'MODULE438'")
+            visitor = path/"visitor"
+            visitor.mkdir(exist_ok=True)
+            (visitor/"sample.js").write_text("VISITOR438")
+            cfg["direct"].append(dict(kind="human", user_id=colleague, channel_id=other,
+                                      read_roots={"shared": str(visitor)}))
+            cfg["project"] = dict(channel_id=channel, human_ids=[human, admin_id],
+                                  peers={ids["bravo"]: "pilot-bravo"}, read_roots={"repo": str(repo)},
                                   approval_requests=dict(aliases=["notes"]),
                                   project_memory=dict(project="lab", curator_ids=[human],
                                                       ttl_seconds=3600, automatic=True))
@@ -86,6 +117,7 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
         proc = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, text=True)
         stack.callback(stop, proc)
         assert proc.stdout.readline().startswith("Ready")
+        time.sleep(2)  # allow first poll across guest/host clocks before sending
         return proc
 
     def stop(proc):
@@ -121,7 +153,12 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
     docs = folder/"alpha"/"fixtures"
     read = f'\u8bfb\u53d6 "{docs / "one.txt"}" summarize'
     assert "summary-ONE438" in ask(personal, read)
-    assert "accepted" in ask(other, read, other_token)
+    assert "ONE438" not in ask(other, read, other_token)
+    assert "VISITOR438" in ask(other, "read shared/sample.js", other_token)
+    assert "module-found-438" in ask(channel, "@pilot-alpha \u8fd9\u4e2a\u4ed3\u5e93\u7684\u5bfc\u5165\u6a21\u5757\u5728\u54ea\u91cc")
+    assert all("MODULE438" not in prompt for role, prompt in calls if role != "unified-alpha-3")
+    assert any('"op": "next"' in prompt and "MODULE438" in prompt for _, prompt in calls)
+    print("isolated visitor and autonomous repository search/read verified", flush=True)
     assert "one.txt" in ask(personal, f'\u5217\u51fa "{docs}"')
     assert "one.txt" in ask(personal, f'\u641c\u7d22 "{docs}" ONE438')
     stop(alpha)
@@ -134,7 +171,7 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
     assert sum("one.txt" in p["message"] for p in posts(personal, owner).values()
                if p["user_id"] == ids["alpha"]) == 2
     assert sum("ONE438" in prompt for _, prompt in calls) == 1
-    assert "summary-" not in json.dumps(posts(other, other_token))
+    assert "ONE438" not in json.dumps(posts(other, other_token))
     print("owner browse, two file reads, restart and colleague exclusion verified", flush=True)
     ask(personal, "!reset")
     assert "no-unit" in ask(personal, "review-preference")
@@ -150,6 +187,7 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
     assert "already been used" in ask(personal, "!approve "+grant)
     assert "confidential" not in json.dumps(posts(other, other_token))
     assert "confidential" not in json.dumps(posts(channel, owner))
+    assert all("MODULE438" not in prompt for role, prompt in calls if "Route-local source" not in prompt)
     print("one-token owner-only approval, replay denial and DM attachment verified", flush=True)
     ask(personal, "!consult @pilot-bravo measure")
     try:
@@ -161,6 +199,10 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
     time.sleep(4)
     turns = posts(peer, tokens["alpha"])
     assert len(turns) == 4
+    ask(personal, "!consult @pilot-bravo read peer/peer.py")
+    wait_for(lambda: any("summary-PEER438" in p["message"] for p in posts(personal, owner).values()),
+             "bounded direct bot source response", 45)
+    print("approved bot route file verified", flush=True)
     assert all("PRIVATE-438" not in prompt and "UNIT-MM" not in prompt for _, prompt in calls
                if '"session": "bot"' in prompt)
     print("bot DM seed, clarification, detail, final, bounded stop verified", flush=True)

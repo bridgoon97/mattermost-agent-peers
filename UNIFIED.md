@@ -1,6 +1,6 @@
 # 一个 Bot 的独立会话
 
-[Owner DM file browsing / read_roots](OWNER_FILES.md)
+[Scoped repository tools for owner, direct and project / read_roots](OWNER_FILES.md)
 
 同一个 Mattermost Bot 可以同时接收主人、指定同事和指定 Bot 的私聊，也能在一个指定私有频道参与讨论。使用 unified.py 时无需另建主人 Bot。先停止这个账号原先的轮询进程，避免重复回复。原 bridge.py 和 owner_dm.py 的分开部署方式仍可用。
 
