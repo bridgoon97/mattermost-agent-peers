@@ -49,7 +49,7 @@ def routes(cfg):
         allowed = {"user_id", "channel_id", "ttl_seconds", "automatic", "calls_per_hour",
                    "search", "files", "runtime", "budget"}
         if role == "owner":
-            allowed.update({"sources", "native_tools"})
+            allowed.update({"sources", "native_tools", "read_roots"})
         else:
             allowed.add("kind")
             if role == "bot":

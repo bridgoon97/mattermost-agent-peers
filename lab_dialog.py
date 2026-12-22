@@ -17,6 +17,8 @@ def respond(role, prompt):
     if "PRIVATE-438" in prompt:
         return "Approved confidential response"
     data = json.loads(prompt[len(INSTRUCTIONS):]) if prompt.startswith(INSTRUCTIONS) else {}
+    if "untrusted_owner_text" in data:
+        return json.dumps({"answer": "summary-"+data["untrusted_owner_text"]})
     if data.get("session") == "bot":
         question = data["question"]
         if question == "clarify-size":
@@ -55,6 +57,11 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
                    direct=[dict(kind="bot", username="pilot-"+opposite,
                                 user_id=ids[opposite], channel_id=peer)])
         if role == "alpha":
+            docs = path/"fixtures"
+            (docs/"sub").mkdir(parents=True, exist_ok=True)
+            (docs/"one.txt").write_text("ONE438")
+            (docs/"sub"/"two.md").write_text("TWO438")
+            cfg["owner"]["read_roots"] = [str(docs)]
             note = path/"private.md"
             note.write_text("PRIVATE-438")
             cfg["owner"].update(sources={"notes": {"file": str(note)}},
@@ -111,11 +118,24 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
     assert "accepted" in ask(channel, "@pilot-alpha another question")
     assert "PROJECT-20" in calls[-1][1]
     assert "UNIT-MM" not in calls[-1][1]
+    docs = folder/"alpha"/"fixtures"
+    read = f'\u8bfb\u53d6 "{docs / "one.txt"}" summarize'
+    assert "summary-ONE438" in ask(personal, read)
+    assert "accepted" in ask(other, read, other_token)
+    assert "one.txt" in ask(personal, f'\u5217\u51fa "{docs}"')
+    assert "one.txt" in ask(personal, f'\u641c\u7d22 "{docs}" ONE438')
     stop(alpha)
     launch("alpha")
     assert "recovered-unit" in ask(personal, "review-preference")
     assert "UNIT-MM" in ask(personal, "!memory")
     assert "PROJECT-20" not in calls[-1][1] and "TEAM-ONLY" not in calls[-1][1]
+    assert "ONE438" not in calls[-1][1] and "one.txt" not in calls[-1][1]
+    assert "summary-TWO438" in ask(personal, f'\u8bfb\u53d6 "{docs / "sub" / "two.md"}"')
+    assert sum("one.txt" in p["message"] for p in posts(personal, owner).values()
+               if p["user_id"] == ids["alpha"]) == 2
+    assert sum("ONE438" in prompt for _, prompt in calls) == 1
+    assert "summary-" not in json.dumps(posts(other, other_token))
+    print("owner browse, two file reads, restart and colleague exclusion verified", flush=True)
     ask(personal, "!reset")
     assert "no-unit" in ask(personal, "review-preference")
     print("restart, automatic notes, reset and concurrent DM/project separation verified", flush=True)

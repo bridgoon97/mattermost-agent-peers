@@ -1,5 +1,7 @@
 # Mattermost Agent Peers
 
+[Owner DM file browsing / read_roots](OWNER_FILES.md)
+
 [One Bot, isolated sessions and automatic memory / unified.py](UNIFIED.md)
 
 The separate Bot setup below applies to the legacy two-process deployment.

@@ -13,6 +13,7 @@ from bridge import ID, NAME, checked, model_object, neutral
 from documents import ProjectSearch
 from owner_dm import OwnerDM
 from project_files import ProjectFiles
+import owner_files
 from recall import Recall, digest, management
 from thread_context import safe
 
@@ -87,6 +88,11 @@ class Dialog(OwnerDM):
             raise
 
     def configure(self, cfg, role, options):
+        self.browser = None
+        if "read_roots" in options:
+            if role != "owner":
+                raise ValueError("Owner only")
+            self.browser = owner_files.Browser(options["read_roots"])
         self.native = options.get("native_tools")
         if self.native is not None:
             offline(self.native)
@@ -243,6 +249,24 @@ class Dialog(OwnerDM):
             return super().handle(post)
         self.db.execute("INSERT INTO seen VALUES(?)", (ident,))
         self.db.commit()
+        action = owner_files.ACTION.fullmatch(text) if self.browser else None
+        if action and not management(text):
+            if attached or props or not 0 <= time.time()*1000-post["create_at"] < 180000:
+                return
+            try:
+                task, content = self.browser.query(action)
+            except (OSError, ValueError):
+                return self.deliver(owner_files.DENIED)
+            if content is None:
+                return self.deliver(task)
+            prompt = INSTRUCTIONS + json.dumps(dict(question=task, untrusted_owner_text=content),
+                                               ensure_ascii=False)
+            self.charge(text, len(prompt.encode()))
+            self.verify()
+            answer = model_object(self.backend.ask(prompt)).get("answer")
+            if isinstance(answer, str) and answer.strip():
+                return self.deliver(answer)
+            return
         chain = self.bot_turn(post) if self.peer else None
         if self.peer and not chain:
             return
