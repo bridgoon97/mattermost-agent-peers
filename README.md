@@ -6,6 +6,8 @@ authorized bot can ask an explicitly registered peer a clarifying question in
 the same thread. This is not a workflow runner, shared terminal or access to
 anyone's existing chats. Each bot keeps its own tools and credentials separate.
 
+**Windows 原生客户端** — [普通用户安装、配置、合成测试和停止](WINDOWS.md)
+
 ## Quick pilot
 
 1. Have a Mattermost administrator create a private test channel and two

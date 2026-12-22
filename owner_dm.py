@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Separate private Mattermost bot for owner-only questions and read approvals."""
 import argparse
-import fcntl
+import portable
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -14,7 +14,7 @@ import time
 from urllib.parse import urlencode
 
 from approval import ALIAS, REQUEST_ID, open_queue
-from bridge import (ID, NAME, Hermes, JSONClient, Pi, checked, endpoint, neutral)
+from bridge import (ID, NAME, JSONClient, make_backend, checked, endpoint, neutral)
 
 LIMIT_BYTES = 24_000
 LIMIT_FILES = 8
@@ -34,6 +34,9 @@ def relative_parts(value):
     parts = value.split("/")
     if path.is_absolute() or not parts or any(p in {"", ".", ".."} for p in parts):
         raise ValueError("Manifest entries must be simple relative paths")
+    if portable.WINDOWS:
+        for part in parts:
+            portable.winfiles.component(part)
     return parts
 
 
@@ -45,6 +48,9 @@ def read_regular(path, remaining):
         raise ValueError("Source must be a fixed absolute path")
     if path.suffix.lower() not in {".txt", ".md", ".json", ".yaml", ".yml", ".csv", ".toml"}:
         raise ValueError("Unapproved text extension")
+    if portable.WINDOWS:
+        raw = portable.winfiles.read_bytes(path, remaining)
+        return raw.decode("utf-8"), len(raw)
     dfd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
     try:
         for part in pieces[1:-1]:
@@ -120,12 +126,7 @@ class OwnerDM:
         self.queue = open_queue(cfg["queue_path"], True) if self.project else None
         self.since = self.started = int(time.time() * 1000)
         path = Path(cfg["state_path"]).expanduser()
-        if path.is_symlink() or path.exists() and (not path.is_file() or path.stat().st_mode & 0o077):
-            raise ValueError("DM state must be a private regular file")
-        fd = os.open(path.with_name(path.name + ".lock"), os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        self.lock = os.fdopen(fd, "w")
-        fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self.db = sqlite3.connect(path)
+        self.lock, self.db = portable.state(path)
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS scope(value TEXT PRIMARY KEY);
             CREATE TABLE IF NOT EXISTS seen(post TEXT PRIMARY KEY);
@@ -206,7 +207,7 @@ class OwnerDM:
             self.db.commit()
             if added:
                 self.post(
-                    f"Project thread {found['root_id']} requests source `{found['alias']}`. "
+                    f"Project thread {found['root_id']} post {found['origin_post']} requests source `{found['alias']}`. "
                     f"Expires in about {max(1, (found['expires'] - now + 59) // 60)} minute(s). "
                     f"Reply `!approve {request} [your question]` for a one-time read here. "
                     f"To decline, reply `!deny {request}`. Nothing will be posted to the project channel."
@@ -283,8 +284,11 @@ class OwnerDM:
             except (OSError, ValueError, KeyError):
                 self.post("Original private project thread or membership no longer verifies; no source was read.")
                 return
-            if int(time.time()) >= data["expires"]:
-                self.post("That approval expired before the source could be read.")
+            # Verification includes network round trips. Recheck the exact notice
+            # after those calls, without ever restoring a consumed grant.
+            current = self.active(identifier, int(time.time()))
+            if not current or self.snapshot(current) != recorded[0]:
+                self.post("Approval expired or changed during verification; no source was read.")
                 return
             source = data["alias"]
             request_context = f" For project thread {data['root_id']} only; not sent there."
@@ -306,11 +310,11 @@ def run():
     ap.add_argument("config", type=Path)
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
-    cfg = json.loads(args.config.read_text())
-    os.umask(0o077)
+    cfg = json.loads(portable.config_text(args.config))
+    if not portable.WINDOWS:
+        os.umask(0o077)
     mm = JSONClient(endpoint(cfg["mattermost_url"]), os.environ[cfg["mattermost_token_env"]])
-    backend_cfg = cfg["backend"]
-    backend = {"pi": Pi, "hermes": Hermes}[backend_cfg["kind"]](backend_cfg)
+    backend = make_backend(cfg)
     verifier = None
     if cfg.get("project_channel_id"):
         verifier = JSONClient(endpoint(cfg["mattermost_url"]),

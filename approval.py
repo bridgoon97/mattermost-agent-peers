@@ -5,6 +5,7 @@ The project process never sees the source mapping or any file contents.
 from pathlib import Path
 import re
 import sqlite3
+import portable
 import time
 from uuid import uuid4
 
@@ -26,12 +27,15 @@ CREATE TABLE IF NOT EXISTS requests(
 
 def open_queue(path, readonly=False):
     path = Path(path).expanduser()
-    if path.is_symlink() or (path.exists() and not path.is_file()):
+    if portable.WINDOWS:
+        db = portable.winfiles.database(path, readonly)
+    elif path.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError("Expected a regular, non-symlink request queue")
-    if readonly:
+    elif readonly:
         db = sqlite3.connect(path.resolve(strict=True).as_uri() + "?mode=ro", uri=True)
     else:
         db = sqlite3.connect(path)
+    if not readonly:
         db.executescript(SCHEMA)
     db.row_factory = sqlite3.Row
     return db

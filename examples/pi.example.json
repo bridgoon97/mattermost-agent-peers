@@ -1,5 +1,5 @@
 {
-  "mattermost_url": "https://mattermost.example.invalid",
+  "mattermost_url": "https://mattermost.example.invalid/api/v4",
   "mattermost_token_env": "MATTERMOST_BOT_TOKEN",
   "bot_name": "pi-peer",
   "channel_id": "cccccccccccccccccccccccccc",

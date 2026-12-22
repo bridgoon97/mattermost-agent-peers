@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Restricted Mattermost peer Q&A; one instance per bot, no inbound listener."""
 import argparse
-import fcntl
+import portable
 import json
 import os
 from pathlib import Path
@@ -207,28 +207,46 @@ class Pi:
         self.argv = [cfg["executable"], "--mode", "json" if self.legacy else "rpc", *common]
         if not self.legacy:
             self.argv.extend(["--no-mcp", "--no-approve", "--offline"])
-        self.cwd = Path(cfg["cwd"]).expanduser().resolve(strict=True)
-        agent_dir = Path(cfg["agent_dir"]).expanduser().resolve(strict=True)
-        if not self.cwd.is_dir() or not agent_dir.is_dir():
-            raise ValueError("Pi needs an isolated cwd and agent directory")
+        if portable.WINDOWS:
+            exe = Path(cfg["executable"])
+            if not exe.is_absolute() or exe.suffix.lower() != ".exe":
+                raise ValueError("Use a fixed native executable, never a shell shim")
+            if "script" in cfg:
+                script = Path(cfg["script"])
+                if exe.name.lower() != "node.exe" or script.suffix not in {".js", ".mjs"}:
+                    raise ValueError("Use node.exe with a fixed Pi entry script")
+                self.argv.insert(1, str(script))
+            self.cwd = Path(cfg["cwd"])
+            agent_dir = Path(cfg["agent_dir"])
+            if self.cwd == agent_dir:
+                raise ValueError("Use separate Pi work and profile directories")
+            for path in (exe, self.cwd, agent_dir):
+                portable.winfiles.native(path)
+        else:
+            self.cwd = Path(cfg["cwd"]).expanduser().resolve(strict=True)
+            agent_dir = Path(cfg["agent_dir"]).expanduser().resolve(strict=True)
+            if not self.cwd.is_dir() or not agent_dir.is_dir():
+                raise ValueError("Pi needs an isolated cwd and agent directory")
         keys = {"HOME", "PATH", "LANG", "LC_ALL", *cfg.get("env_allowlist", [])}
         if any(not re.fullmatch(r"[A-Z][A-Z0-9_]*", k) for k in keys):
             raise ValueError("Invalid Pi environment variable")
+        if portable.WINDOWS:
+            keys = {"SYSTEMROOT", *cfg.get("env_allowlist", [])}
         self.env = {k: os.environ[k] for k in keys if k in os.environ}
         self.env["PI_CODING_AGENT_DIR"] = str(agent_dir)
         self.env["PI_OFFLINE"] = "1"
+        with portable.ExitStack() as stack:
+            portable.pin_pi(stack, self.argv, self.cwd, self.env)
 
     def ask(self, question):
         if self.legacy:
             # The one-shot JSON process exits only once it finishes. Do not use the
             # older agent_end event as a proxy for successful completion.
-            child = subprocess.run(self.argv, input=question.encode(), stdout=subprocess.PIPE,
-                                   cwd=self.cwd, env=self.env, stderr=subprocess.DEVNULL,
-                                   check=False, timeout=90)
+            with portable.pi_stream(self.argv, self.cwd, self.env, question.encode(),
+                                    MAX_API_BYTES, True) as chunks:
+                output = b"".join(chunks)
             answer = ""
-            if child.returncode or len(child.stdout) > MAX_API_BYTES:
-                raise ValueError("Legacy Pi did not complete successfully")
-            for line in child.stdout.split(b"\n"):
+            for line in output.split(b"\n"):
                 if not line.strip():
                     continue
                 ev = json.loads(line)
@@ -242,52 +260,34 @@ class Pi:
                 raise ValueError("Legacy Pi returned no answer")
             return answer
         rid = uuid4().hex
-        # Pi needs stdin left open during the run; use selectors rather than communicate().
-        import selectors
-        with subprocess.Popen(self.argv, cwd=self.cwd, env=self.env,
-                              stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                              stderr=subprocess.DEVNULL) as child:
-            try:
-                child.stdin.write((json.dumps({"id": rid, "type": "prompt",
-                                                "message": question}) + "\n").encode())
-                child.stdin.flush()
-                deadline = time.monotonic() + 90
-                answer, accepted, settled, buffer, total = "", False, False, b"", 0
-                with selectors.DefaultSelector() as sel:
-                    sel.register(child.stdout, selectors.EVENT_READ)
-                    while not (settled and accepted):
-                        wait = deadline - time.monotonic()
-                        if wait <= 0 or not sel.select(wait):
-                            raise TimeoutError("Pi did not settle")
-                        chunk = os.read(child.stdout.fileno(), 8192)
-                        total += len(chunk)
-                        if not chunk or total > MAX_API_BYTES:
-                            raise ValueError("Incomplete or oversize Pi output")
-                        records = (buffer + chunk).split(b"\n")
-                        buffer = records.pop()
-                        for line in records:
-                            if not line:
-                                continue
-                            ev = json.loads(line)
-                            if ev.get("type") == "response" and ev.get("id") == rid:
-                                if not ev.get("success") or (ev.get("data") or {}).get("disposition") == "handled":
-                                    raise ValueError("Pi rejected prompt")
-                                accepted = True
-                            elif ev.get("type") == "message_end":
-                                msg = ev.get("message", {})
-                                if msg.get("role") == "assistant":
-                                    answer = "" if msg.get("stopReason") in {"error", "aborted", "length"} else "".join(item.get("text", "") for item in msg.get("content", [])
-                                                     if item.get("type") == "text")
-                            elif ev.get("type") == "agent_settled":
-                                if ev.get("aborted"):
-                                    raise ValueError("Pi turn aborted")
-                                settled = True
-                if not answer.strip():
-                    raise ValueError("Pi returned no answer")
-                return answer
-            finally:
-                if child.poll() is None:
-                    child.kill()
+        payload = (json.dumps({"id": rid, "type": "prompt", "message": question}) + "\n").encode()
+        answer, accepted, settled, buffer = "", False, False, b""
+        with portable.pi_stream(self.argv, self.cwd, self.env, payload,
+                                MAX_API_BYTES, False) as chunks:
+            for chunk in chunks:
+                records = (buffer + chunk).split(b"\n")
+                buffer = records.pop()
+                for line in records:
+                    if not line:
+                        continue
+                    ev = json.loads(line)
+                    if ev.get("type") == "response" and ev.get("id") == rid:
+                        if not ev.get("success") or (ev.get("data") or {}).get("disposition") == "handled":
+                            raise ValueError("Pi rejected prompt")
+                        accepted = True
+                    elif ev.get("type") == "message_end":
+                        msg = ev.get("message", {})
+                        if msg.get("role") == "assistant":
+                            answer = "" if msg.get("stopReason") in {"error", "aborted", "length"} else "".join(item.get("text", "") for item in msg.get("content", [])
+                                             if item.get("type") == "text")
+                    elif ev.get("type") == "agent_settled":
+                        if ev.get("aborted"):
+                            raise ValueError("Pi turn aborted")
+                        settled = True
+                if accepted and settled:
+                    if not answer.strip():
+                        raise ValueError("Pi returned no answer")
+                    return answer
 
 
 class Bridge:
@@ -304,13 +304,7 @@ class Bridge:
         self.check_channel()
         self.requests = RequestQueue(cfg["approval_requests"]) if cfg.get("approval_requests") else None
         path = Path(cfg["state_path"]).expanduser()
-        if path.exists() and (path.is_symlink() or path.stat().st_mode & 0o077):
-            raise ValueError("State file must be private")
-        lock = path.with_name(path.name + ".lock")
-        fd = os.open(lock, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
-        self.lock = os.fdopen(fd, "w")
-        fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        self.db = sqlite3.connect(path)
+        self.lock, self.db = portable.state(path)
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS control(k TEXT PRIMARY KEY, v TEXT NOT NULL);
             CREATE TABLE IF NOT EXISTS seen(
@@ -326,8 +320,11 @@ class Bridge:
         self.db.commit()
         self.ref = ""
         if cfg.get("reference_path"):
-            with Path(cfg["reference_path"]).expanduser().open(encoding="utf-8") as source:
-                self.ref = source.read(10001)
+            if portable.WINDOWS:
+                self.ref = portable.winfiles.read_bytes(Path(cfg["reference_path"]), 40000).decode()
+            else:
+                with Path(cfg["reference_path"]).expanduser().open(encoding="utf-8") as source:
+                    self.ref = source.read(10001)
             if len(self.ref) > 10000:
                 raise ValueError("Approved reference exceeds 10000 characters")
 
@@ -409,16 +406,36 @@ class Bridge:
         self.db.commit()
 
 
+def make_backend(cfg):
+    profile = cfg["backend"]
+    secrets = {os.environ[cfg["mattermost_token_env"]]}
+    if cfg.get("project_verify_token_env"):
+        verify = os.environ[cfg["project_verify_token_env"]]
+        if verify in secrets:
+            raise ValueError("Use a separate DM bot")
+        secrets.add(verify)
+    if profile["kind"] == "hermes":
+        if os.environ[profile["token_env"]] in secrets:
+            raise ValueError("Use a separate model key")
+        return Hermes(profile)
+    if profile["kind"] != "pi":
+        raise ValueError("Unknown backend")
+    pi = Pi(profile)
+    if secrets.intersection(pi.env.values()):
+        raise ValueError("Never pass Mattermost credentials to Pi")
+    return pi
+
+
 def run():
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("config", type=Path)
     ap.add_argument("--check", action="store_true", help="Validate local readiness; do not retrieve or send posts")
     args = ap.parse_args()
-    cfg = json.loads(args.config.read_text())
-    os.umask(0o077)
+    cfg = json.loads(portable.config_text(args.config))
+    if not portable.WINDOWS:
+        os.umask(0o077)
     mm = JSONClient(endpoint(cfg["mattermost_url"]), os.environ[cfg["mattermost_token_env"]])
-    profile = cfg["backend"]
-    backend = {"pi": Pi, "hermes": Hermes}[profile["kind"]](profile)
+    backend = make_backend(cfg)
     bridge = Bridge(cfg, mm, backend)
     if args.check:
         print("Ready; no messages retrieved or sent.")

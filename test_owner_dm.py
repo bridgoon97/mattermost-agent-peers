@@ -56,9 +56,14 @@ class Fake:
 
 class OwnerTests(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
+        self.temp = tempfile.TemporaryDirectory(dir=Path.cwd() if os.name == "nt" else None)
         self.addCleanup(self.temp.cleanup)
         self.folder = Path(self.temp.name).resolve()
+        if os.name == "nt":
+            import winfiles
+            self.folder /= "profile"
+            winfiles.init(self.folder)
+
         self.fixture = self.folder / "safe.md"
         self.fixture.write_text("invented-private-fact-123")
         self.queue = self.folder / "requests.sqlite"
@@ -148,6 +153,22 @@ class OwnerTests(unittest.TestCase):
         self.assertEqual(self.dm_backend.prompts, [])
         self.assertIn("No active, unchanged request", self.scenario.sent[-1])
 
+    def test_scope_changed_during_verification(self):
+        _, grant = self.setup_request()
+        verify = self.owner.verify_project_scope
+
+        def mutate(row):
+            verify(row)
+            self.project.requests.db.execute("UPDATE requests SET origin_post=?", (OUTSIDE,))
+            self.project.requests.db.commit()
+
+        self.owner.verify_project_scope = mutate
+        self.scenario.dm_post(HUMAN, "!approve " + grant)
+        self.owner.poll()
+        self.assertEqual(self.dm_backend.prompts, [])
+        self.assertIn("changed during verification", self.scenario.sent[-1])
+        self.assertEqual(self.owner.db.execute("SELECT request FROM used").fetchone()[0], grant)
+
     def test_expired_approval(self):
         _, grant = self.setup_request()
         self.project.requests.db.execute("UPDATE requests SET expires=1")
@@ -186,9 +207,10 @@ class OwnerTests(unittest.TestCase):
         valid = Sources({"x": {"directory": str(self.folder), "files": ["safe.md"]}})
         self.assertIn("invented-private", valid.read("x")["safe.md"])
         link = self.folder / "redirect.md"
-        link.symlink_to(self.fixture)
-        with self.assertRaises(OSError):
-            Sources({"x": {"file": str(link)}}).read("x")
+        if os.name != "nt":  # Windows privilege-dependent case reported separately
+            link.symlink_to(self.fixture)
+            with self.assertRaises(OSError):
+                Sources({"x": {"file": str(link)}}).read("x")
         os.link(self.fixture, self.folder / "hard.md")
         with self.assertRaises(ValueError):
             valid.read("x")

@@ -2,6 +2,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -62,9 +63,14 @@ class QueueBackend:
 
 class BridgeTests(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
+        tmp = tempfile.TemporaryDirectory(dir=Path.cwd() if os.name == "nt" else None)
         self.addCleanup(tmp.cleanup)
         self.folder = Path(tmp.name)
+        if os.name == "nt":
+            import winfiles
+            self.folder /= "profile"
+            winfiles.init(self.folder)
+
         self.mm = TestMattermost()
 
     def make(self, actor, backend):
@@ -156,6 +162,15 @@ class BridgeTests(unittest.TestCase):
         self.assertEqual(endpoint("https://mattermost.example.invalid/team/"),
                          "https://mattermost.example.invalid/team")
 
+    def test_reject_reused_credentials(self):
+        from bridge import make_backend
+        cfg = dict(mattermost_token_env="MM", backend=dict(kind="hermes", token_env="MODEL"))
+        with patch.dict(os.environ, MM="test", MODEL="test", VERIFY="test"):
+            with self.assertRaises(ValueError):
+                make_backend(cfg)
+            with self.assertRaises(ValueError):
+                make_backend(dict(cfg, project_verify_token_env="VERIFY"))
+
     def test_pi_child_waits_for_final_and_supports_old_cli(self):
         executable = self.folder / "fake-pi"
         executable.write_text("""#!/usr/bin/env python3
@@ -174,11 +189,22 @@ send(type='message_end', message={'role':'assistant','content':[{'type':'text','
 if mode == 'rpc':
     send(type='agent_settled', aborted=False)
 """)
-        executable.chmod(0o700)
+        if os.name != "nt":
+            executable.chmod(0o700)
         cfg = {"executable": str(executable), "provider": "pilot", "model": "pilot-1",
                "cwd": str(self.folder), "agent_dir": str(self.folder)}
-        self.assertEqual(Pi(cfg).ask("question"), "done")
-        self.assertEqual(Pi({**cfg, "legacy_json": True}).ask("question"), "done")
+        if os.name == "nt":
+            import winfiles
+            agent = self.folder / "agent"
+            winfiles.init(agent)
+            cfg["agent_dir"] = str(agent)
+        for legacy in (True, False):
+            if os.name == "nt":
+                cfg["executable"] = str(Path(sys._base_executable).resolve())
+            pi = Pi({**cfg, "legacy_json": legacy})
+            if os.name == "nt":
+                pi.argv.insert(1, str(executable))
+            self.assertEqual(pi.ask("question"), "done")
 
 
 if __name__ == "__main__":

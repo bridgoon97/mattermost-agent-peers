@@ -1,5 +1,5 @@
 {
-  "mattermost_url": "https://mattermost.example.invalid",
+  "mattermost_url": "https://mattermost.example.invalid/api/v4",
   "mattermost_token_env": "MATTERMOST_OWNER_BOT_TOKEN",
   "bot_name": "private-agent",
   "owner_user_id": "hhhhhhhhhhhhhhhhhhhhhhhhhh",
