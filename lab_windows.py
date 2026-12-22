@@ -44,6 +44,8 @@ class Model(BaseHTTPRequestHandler):
         elif "Confirm?" in prompt:
             result = json.dumps(dict(answer="confirmed"))
         else:
+            if "SHARED-20" not in prompt:
+                return self.send_error(400)
             result = json.dumps(dict(answer="public", ask_peer="pilot-bravo", question="Frame?"))
         self.reply({"choices": [{"message": {"content": result}}]})
 
@@ -126,6 +128,9 @@ def scenario(lab, stack, folder, model):
             other = "bravo" if role == "alpha" else "alpha"
             cfg.update(channel_id=channel, human_ids=[human], peers={ids[other]: "pilot-"+other})
             if role == "alpha":
+                shared = path/"public.md"
+                shared.write_text("Frame SHARED-20")
+                cfg.update(project_search={"file": str(shared)})
                 cfg.update(approval_requests=dict(queue_path=queue, aliases=["notes"]))
         if role == "bravo" and os.environ.get("PILOT_NODE_EXE"):
             agent = folder/"pi-agent"

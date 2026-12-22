@@ -95,7 +95,7 @@ class Pilot(unittest.TestCase):
                     else:
                         path.mkdir(mode=0o700)
                     doc = path / "notes.md"
-                    doc.write_text("PRIVATE-FIXTURE" if owner else "PUBLIC-FIXTURE")
+                    doc.write_text("PRIVATE-FIXTURE" if owner else "synthetic PUBLIC-FIXTURE")
                     cfg = dict(mattermost_url=(WSL if remote else base)+"/api/v4", mattermost_token_env="PILOT_MM",
                                backend=dict(kind="hermes", url=base, token_env="PILOT_MODEL"),
                                state_path=str(path/"state.db"))
@@ -104,7 +104,7 @@ class Pilot(unittest.TestCase):
                                    sources={"notes": {"file": str(doc)}})
                     else:
                         cfg.update(bot_name="hermes-peer", channel_id=CHANNEL, human_ids=[HUMAN],
-                                   reference_path=str(doc))
+                                   reference_path=str(doc), project_search={"file": str(doc)})
                     config = path / "config.json"
                     config.write_text(json.dumps(cfg))
                     args = [sys.executable, "-X", "utf8", "owner_dm.py" if owner else "bridge.py",
@@ -132,7 +132,9 @@ class Pilot(unittest.TestCase):
                     self.assertEqual(sent[-1]["channel_id"], DM if owner else CHANNEL)
                     self.assertIn("DM-ONLY" if owner else "PUBLIC-ONLY", sent[-1]["message"])
                     self.assertEqual(server.prompts[-1][0], owner)
-                    self.assertIn("PRIVATE-FIXTURE" if owner else "PUBLIC-FIXTURE", server.prompts[-1][1])
+                    self.assertIn("PRIVATE-FIXTURE" if owner else "synthetic PUBLIC-FIXTURE", server.prompts[-1][1])
+                self.assertIn("shared_excerpts", server.prompts[0][1])
+                self.assertNotIn("shared_excerpts", server.prompts[1][1])
                 self.assertNotIn("PRIVATE-FIXTURE", server.prompts[0][1])
                 self.assertEqual(len(sent), 2)
             finally:

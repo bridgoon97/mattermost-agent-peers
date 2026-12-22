@@ -1,5 +1,7 @@
 # Mattermost Agent Peers
 
+[工具权限、共享检索与独立离线 DM](TOOLS.md)
+
 An internal, project-scoped Q&A channel for people and agents. From Mattermost,
 a person can ask a colleague's opt-in bot a natural-language question. An
 authorized bot can ask an explicitly registered peer a clarifying question in

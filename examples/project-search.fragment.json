@@ -1,0 +1,6 @@
+{
+  "project_search": {
+    "directory": "/path/to/approved-public-material",
+    "files": ["summary.md", "measurements.csv"]
+  }
+}

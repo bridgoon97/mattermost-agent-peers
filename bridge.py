@@ -16,6 +16,7 @@ from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_ope
 from uuid import uuid4
 
 from approval import ALIAS, RequestQueue
+from documents import ProjectSearch
 
 ID = re.compile(r"[a-z0-9]{26}")
 NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
@@ -292,6 +293,9 @@ class Pi:
 
 class Bridge:
     def __init__(self, cfg, mm, backend):
+        if "native_tools" in cfg:
+            raise ValueError("Native tools forbidden for projects")
+        self.search = ProjectSearch(cfg["project_search"]) if "project_search" in cfg else None
         self.mm, self.backend = mm, backend
         self.started_at = int(time.time() * 1000)
         self.since = self.started_at
@@ -392,7 +396,11 @@ class Bridge:
             requested = direct[1] if not from_peer else None
             raw = json.dumps({"answer": "No new owner approval request was queued."})
         else:
-            raw = self.backend.ask(prompt(question, history, self.ref, peers.values(), aliases))
+            evidence = self.ref
+            if self.search:
+                self.check_channel()
+                evidence = {"public": self.ref, "shared_excerpts": self.search.search(question)}
+            raw = self.backend.ask(prompt(question, history, evidence, peers.values(), aliases))
             requested = model_object(raw).get("request_source") if self.requests else None
         if (self.requests and isinstance(requested, str) and ALIAS.fullmatch(requested)
                 and self.requests.request(self.policy.channel, root, p["id"], requested)):
@@ -407,6 +415,8 @@ class Bridge:
 
 
 def make_backend(cfg):
+    if "native_tools" in cfg:
+        raise ValueError("Use only the isolated DM entry point")
     profile = cfg["backend"]
     secrets = {os.environ[cfg["mattermost_token_env"]]}
     if cfg.get("project_verify_token_env"):

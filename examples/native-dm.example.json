@@ -1,0 +1,12 @@
+{
+  "mattermost_url": "https://mattermost.example.invalid/api/v4",
+  "bot_name": "offline-tools",
+  "owner_user_id": "hhhhhhhhhhhhhhhhhhhhhhhhhh",
+  "dm_channel_id": "dddddddddddddddddddddddddd",
+  "state_path": "/path/to/private/agent.native",
+  "native_tools": {
+    "offline_tools": false,
+    "kind": "hermes",
+    "rootfs": "/path/to/dedicated-offline-runtime"
+  }
+}
