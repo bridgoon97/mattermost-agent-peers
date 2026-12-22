@@ -40,7 +40,10 @@ class Model(BaseHTTPRequestHandler):
         role = self.headers["Authorization"].split()[1]
         prompt = json.loads(self.rfile.read(int(self.headers["Content-Length"])))["messages"][0]["content"]
         self.calls.append((role, prompt))
-        if role == "private":
+        if role.startswith("unified-"):
+            from lab_dialog import respond
+            result = respond(role, prompt)
+        elif role == "private":
             result = "DM-ONLY-438" if "PRIVATE-438" in prompt else "missing"
         elif "untrusted_attachments" in prompt:
             if not any(x in prompt for x in ("human-fixture", "approved-report", "width")):
@@ -108,6 +111,10 @@ def scenario(lab, stack, folder, model):
     for uid in (human, ids["alpha"], ids["bravo"]):
         api("teams/"+team+"/members", dict(team_id=team, user_id=uid), admin)
         api("channels/"+channel+"/members", dict(user_id=uid), admin)
+    if "--unified" in sys.argv:
+        from lab_dialog import exercise
+        return exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
+                        base, Model, wait_for, Model.calls, stack)
     dm = api("channels/direct", [human, ids["private"]], owner)["id"]
     print("private channel, regular user, three non-admin bots and DM ready", flush=True)
     processes = []

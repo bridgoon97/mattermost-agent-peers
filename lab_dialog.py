@@ -1,0 +1,146 @@
+"""Synthetic unified CLI exercise, called only inside the disposable Mattermost lab."""
+import json
+import threading
+from http.server import ThreadingHTTPServer
+import os
+import subprocess
+import sys
+import time
+
+from bridge import JSONClient
+from dialog import INSTRUCTIONS
+from project_files import upload
+import winfiles
+
+
+def respond(role, prompt):
+    if "PRIVATE-438" in prompt:
+        return "Approved confidential response"
+    data = json.loads(prompt[len(INSTRUCTIONS):]) if prompt.startswith(INSTRUCTIONS) else {}
+    if data.get("session") == "bot":
+        question = data["question"]
+        if question == "clarify-size":
+            return json.dumps({"answer": "size-20"})
+        if question == "size-20":
+            return json.dumps({"answer": "peer-final"})
+        return json.dumps({"answer": "clarify-size", "continue": True})
+    if "untrusted_attachments" in data:
+        return json.dumps({"answer": "attachment-ok"})
+    if data.get("question") == "review-preference":
+        return json.dumps({"answer": "recovered-unit" if "UNIT-MM" in prompt else "no-unit"})
+    return json.dumps({"answer": "accepted"})
+
+
+def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
+             base, handler, wait_for, calls, stack):
+    colleague, other_token = user("lab-colleague", admin)
+    api("teams/"+team+"/members", dict(team_id=team, user_id=colleague), admin)
+
+    def dm(a, b, token):
+        return api("channels/direct", [a, b], token)["id"]
+
+    personal = dm(human, ids["alpha"], owner)
+    other = dm(colleague, ids["alpha"], other_token)
+    beta = dm(human, ids["bravo"], owner)
+    peer = dm(ids["alpha"], ids["bravo"], tokens["alpha"])
+
+    def launch(role):
+        path = folder/role
+        if not path.exists():
+            winfiles.init(path)
+        opposite = "bravo" if role == "alpha" else "alpha"
+        cfg = dict(bot_name="pilot-"+role, mattermost_url=base+"/api/v4", mattermost_token_env="BOT",
+                   backend=dict(kind="hermes", model="lab"), state_dir=str(path),
+                   owner=dict(user_id=human, channel_id=personal if role == "alpha" else beta),
+                   direct=[dict(kind="bot", username="pilot-"+opposite,
+                                user_id=ids[opposite], channel_id=peer)])
+        if role == "alpha":
+            note = path/"private.md"
+            note.write_text("PRIVATE-438")
+            cfg["owner"].update(sources={"notes": {"file": str(note)}},
+                                files=dict(download=True, audience_ids=[human, ids[role]]))
+            cfg["direct"].append(dict(kind="human", user_id=colleague, channel_id=other))
+            cfg["project"] = dict(channel_id=channel, human_ids=[human],
+                                  approval_requests=dict(aliases=["notes"]),
+                                  project_memory=dict(project="lab", curator_ids=[human],
+                                                      ttl_seconds=3600, automatic=True))
+        env = dict(SYSTEMROOT=os.environ["SYSTEMROOT"], BOT=tokens[role])
+        for index, route in enumerate([cfg["owner"], *cfg["direct"]] + ([cfg["project"]] if "project" in cfg else [])):
+            server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            stack.callback(server.shutdown)
+            key = "MODEL_"+str(index)
+            env[key] = "unified-"+role+"-"+str(index)
+            route["runtime"] = dict(url="http://127.0.0.1:"+str(server.server_port), token_env=key)
+        config = path/"config.json"
+        config.write_text(json.dumps(cfg))
+        args = [sys.executable, "-X", "utf8", "unified.py", str(config)]
+        subprocess.run(args+["--check"], env=env, check=True, timeout=30)
+        proc = subprocess.Popen(args, env=env, stdout=subprocess.PIPE, text=True)
+        stack.callback(stop, proc)
+        assert proc.stdout.readline().startswith("Ready")
+        return proc
+
+    def stop(proc):
+        if proc.poll() is None:
+            proc.terminate()
+        proc.wait(timeout=8)
+        proc.stdout.close()
+
+    def posts(ch, token):
+        return api("channels/"+ch+"/posts?per_page=60", token=token)["posts"]
+
+    def send(ch, text, token=owner, files=None):
+        return api("posts", dict(channel_id=ch, message=text, file_ids=files or []), token)
+
+    def ask(ch, text, token=owner, files=None):
+        before = set(posts(ch, token))
+        send(ch, text, token, files)
+        return wait_for(lambda: next((p["message"] for i, p in posts(ch, token).items()
+                                      if i not in before and p["user_id"] == ids["alpha"]), None), text)
+
+    alpha = launch("alpha")
+    launch("bravo")
+    from concurrent.futures import ThreadPoolExecutor
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        first = pool.submit(ask, personal, "unit = UNIT-MM")
+        second = pool.submit(ask, other, "colleague = TEAM-ONLY", other_token)
+        assert "accepted" in first.result() and "accepted" in second.result()
+    assert "no-unit" in ask(other, "review-preference", other_token)
+    assert "accepted" in ask(channel, "@pilot-alpha window = PROJECT-20")
+    assert "accepted" in ask(channel, "@pilot-alpha another question")
+    assert "PROJECT-20" in calls[-1][1]
+    assert "UNIT-MM" not in calls[-1][1]
+    stop(alpha)
+    launch("alpha")
+    assert "recovered-unit" in ask(personal, "review-preference")
+    assert "UNIT-MM" in ask(personal, "!memory")
+    assert "PROJECT-20" not in calls[-1][1] and "TEAM-ONLY" not in calls[-1][1]
+    ask(personal, "!reset")
+    assert "no-unit" in ask(personal, "review-preference")
+    print("restart, automatic notes, reset and concurrent DM/project separation verified", flush=True)
+    file_id = upload(JSONClient(base+"/api/v4", owner), personal, "question.txt", b"synthetic")["id"]
+    assert "attachment-ok" in ask(personal, "review this", files=[file_id])
+    send(channel, "@pilot-alpha !request notes")
+    notice = wait_for(lambda: next((p["message"] for p in posts(personal, owner).values()
+                                   if "!approve" in p["message"]), None), "approval")
+    grant = notice.split("!approve ")[1][:24]
+    send(other, "!approve "+grant, other_token)
+    assert "Approved confidential" in ask(personal, "!approve "+grant)
+    assert "already been used" in ask(personal, "!approve "+grant)
+    assert "confidential" not in json.dumps(posts(other, other_token))
+    assert "confidential" not in json.dumps(posts(channel, owner))
+    print("one-token owner-only approval, replay denial and DM attachment verified", flush=True)
+    ask(personal, "!consult @pilot-bravo measure")
+    try:
+        wait_for(lambda: any("peer-final" in p["message"] for p in posts(personal, owner).values()), "peer final", 60)
+    except TimeoutError:
+        print("Peer step trace", [(p["props"].get("dialog_step"), p["props"].get("dialog_done"))
+                                   for p in posts(peer, tokens["alpha"]).values()])
+        raise
+    time.sleep(4)
+    turns = posts(peer, tokens["alpha"])
+    assert len(turns) == 4
+    assert all("PRIVATE-438" not in prompt and "UNIT-MM" not in prompt for _, prompt in calls
+               if '"session": "bot"' in prompt)
+    print("bot DM seed, clarification, detail, final, bounded stop verified", flush=True)

@@ -1,5 +1,9 @@
 # 工具权限与实验边界
 
+[One Bot, isolated sessions and automatic memory / unified.py](UNIFIED.md)
+
+The separate Bot setup below applies to the legacy two-process deployment.
+
 默认不开放任何原生工具。三个角色使用不同的普通账号、Bot、独立服务进程、配置、模型 profile、密钥和状态目录。不要共用个人日常 Agent。把配置目录和程序交给可信维护者，模型不能改配置。不要让高权限 Bot 加入项目频道。应用层身份检查不能替代操作系统账号隔离。
 
 ## Windows、Linux 和 WSL 可用的共享检索

@@ -1,0 +1,53 @@
+{
+  "mattermost_url": "https://chat.example.invalid/api/v4",
+  "mattermost_token_env": "PEERS_BOT_TOKEN",
+  "bot_name": "pilot-alpha",
+  "state_dir": "C:/REPLACE/private/state",
+  "backend": {
+    "kind": "hermes",
+    "model": "hermes-agent"
+  },
+  "owner": {
+    "user_id": "11111111111111111111111111",
+    "channel_id": "22222222222222222222222222",
+    "runtime": {
+      "url": "http://127.0.0.1:9101",
+      "token_env": "MODEL_1_TOKEN"
+    }
+  },
+  "direct": [
+    {
+      "kind": "human",
+      "user_id": "33333333333333333333333333",
+      "channel_id": "44444444444444444444444444",
+      "runtime": {
+        "url": "http://127.0.0.1:9102",
+        "token_env": "MODEL_2_TOKEN"
+      }
+    },
+    {
+      "kind": "bot",
+      "username": "pilot-bravo",
+      "user_id": "55555555555555555555555555",
+      "channel_id": "66666666666666666666666666",
+      "runtime": {
+        "url": "http://127.0.0.1:9103",
+        "token_env": "MODEL_3_TOKEN"
+      }
+    }
+  ],
+  "project": {
+    "channel_id": "77777777777777777777777777",
+    "human_ids": [
+      "11111111111111111111111111",
+      "33333333333333333333333333"
+    ],
+    "peers": {
+      "55555555555555555555555555": "pilot-bravo"
+    },
+    "runtime": {
+      "url": "http://127.0.0.1:9104",
+      "token_env": "MODEL_4_TOKEN"
+    }
+  }
+}

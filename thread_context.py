@@ -32,6 +32,7 @@ def members(mm, policy):
 class Thread:
     def __init__(self, mm, policy, post):
         self.mm, self.policy, self.post = mm, policy, post
+        self.reset_at = 0
         self.root = post.get("root_id") or post["id"]
         self.audience = members(mm, policy)
         self.allowed = self.audience & (policy.humans | set(policy.peers) | {policy.own_id})
@@ -87,7 +88,7 @@ class Thread:
         rows = []
         budget = 24000
         for row in sorted(records.values(), key=stamp, reverse=True):
-            if row["user_id"] not in self.allowed or not safe(row):
+            if row["create_at"] <= self.reset_at or row["user_id"] not in self.allowed or not safe(row):
                 continue
             entry = {k: row[k] for k in ("id", "user_id", "create_at", "message")}
             size = len(json.dumps(entry).encode()) + 2
@@ -106,12 +107,17 @@ class Memory:
         self.writers = set(cfg["curator_ids"])
         self.ttl = cfg["ttl_seconds"]
         self.project = cfg["project"]
+        self.auto = cfg.get("automatic") is True
         if (not self.writers or not self.writers <= policy.humans or type(self.ttl) != int
                 or not 60 <= self.ttl <= 2592000 or not re.fullmatch("[a-z0-9_-]{1,40}", self.project)):
             raise ValueError("Invalid project memory settings")
         db.execute("""CREATE TABLE IF NOT EXISTS project_notes(
             project TEXT, post TEXT PRIMARY KEY, root TEXT, author TEXT, expires INTEGER)""")
+        db.execute("CREATE TABLE IF NOT EXISTS auto_topics(topic TEXT PRIMARY KEY, post TEXT UNIQUE)")
         db.execute("DELETE FROM project_notes WHERE project<>?", (self.project,))
+        if not self.auto:
+            db.execute("DELETE FROM project_notes WHERE post IN (SELECT post FROM auto_topics)")
+        db.execute("DELETE FROM auto_topics WHERE post NOT IN (SELECT post FROM project_notes)")
         db.commit()
 
     def read(self, thread):
@@ -129,7 +135,8 @@ class Memory:
                     original = row if root == ident else thread.mm.call("/posts/"+root)
                     match = re.fullmatch("@"+re.escape(thread.policy.name)+r"[ \t]+!remember[ \t]+(.{1,320})",
                                          row.get("message", "").strip())
-                    valid = (match and safe(row) and row["id"] == ident and row["user_id"] == author
+                    text = match[1] if match else self.extract(row, thread, ident)
+                    valid = (text and safe(row) and row["id"] == ident and row["user_id"] == author
                              and row["channel_id"] == thread.policy.channel and (row.get("root_id") or ident) == root
                              and thread.valid_root(original, root) and not original.get("edit_at")
                              and row["create_at"]//1000 + self.ttl > now)
@@ -138,24 +145,62 @@ class Memory:
                         raise
                     valid = False
             if valid:
-                notes.append({"post": ident, "text": match[1], "expires": expires})
+                notes.append({"post": ident, "text": text, "expires": expires})
             else:
                 db.execute("DELETE FROM project_notes WHERE post=?", (ident,))
                 db.commit()
         return notes
 
+    def extract(self, row, thread, ident):
+        from recall import fact
+        if self.auto:
+            match = thread.policy.mention.fullmatch(row.get("message", "").strip())
+            note = fact(match[1].strip()) if match else None
+            if note and self.db.execute("SELECT 1 FROM auto_topics WHERE topic=? AND post=?",
+                                        (note[0], ident)).fetchone():
+                return note[1]
+
+    def remember(self, question, thread):
+        from recall import fact
+        row = thread.post
+        if not self.auto or row["user_id"] not in self.writers or not safe(row):
+            return
+        note = fact(question)
+        if not note:
+            return
+        self.db.execute("DELETE FROM auto_topics WHERE post NOT IN (SELECT post FROM project_notes)")
+        self.db.execute("DELETE FROM project_notes WHERE post IN (SELECT post FROM auto_topics WHERE topic=?)",
+                        (note[0],))
+        if self.db.execute("SELECT count(*) FROM project_notes").fetchone()[0] < 10:
+            self.db.execute("INSERT OR REPLACE INTO auto_topics VALUES(?,?)", (note[0], row["id"]))
+            self.db.execute("INSERT INTO project_notes VALUES(?,?,?,?,?)",
+                            (self.project, row["id"], thread.root, row["user_id"],
+                             row["create_at"]//1000 + self.ttl))
+        self.db.commit()
+
     def command(self, question, thread):
         row = thread.post
-        if question.split()[0] not in ("!remember", "!memory", "!forget"):
+        from recall import management
+        op = management(question)
+        if not op and question.split()[0] != "!remember":
             return None
         if row["user_id"] not in self.writers or not safe(row):
             return "Memory operation unavailable."
-        if question == "!forget":
+        if op and op[0] == "reset":
+            return "Use the thread reset command with an authorized human account."
+        if op and op[0] == "forget" and not op[1]:
             self.db.execute("DELETE FROM project_notes")
             self.db.commit()
             return "Project notes cleared."
         notes = self.read(thread)
-        if question == "!memory":
+        if op and op[0] == "forget":
+            matches = [n for n in notes if n["post"] == op[1] or op[1].casefold() in n["text"].casefold()]
+            if len(matches) != 1:
+                return "Specify one existing note ID."
+            self.db.execute("DELETE FROM project_notes WHERE post=?", (matches[0]["post"],))
+            self.db.commit()
+            return "Project note removed."
+        if op and op[0] == "list":
             return "Saved note posts: " + (", ".join(n["post"] for n in notes) or "none")
         if re.fullmatch(r"!remember[ \t]+.{1,320}", question) and len(notes) < 10:
             self.db.execute("INSERT INTO project_notes VALUES(?,?,?,?,?)",

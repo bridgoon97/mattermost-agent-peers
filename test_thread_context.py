@@ -90,6 +90,21 @@ class ContextTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             view.earlier()
 
+    def test_project_auto_update_restart_disable(self):
+        settings = self.cfg["project_memory"]
+        settings["automatic"] = True
+        self.restart()
+        self.ask("unit = first-choice")
+        self.ask("unit = second-choice")
+        self.restart()
+        self.ask("review?")
+        self.assertIn("second-choice", self.backend.prompts[-1])
+        self.assertNotIn("first-choice", self.backend.prompts[-1])
+        settings["automatic"] = False
+        self.restart()
+        self.ask("review again?")
+        self.assertNotIn("second-choice", self.backend.prompts[-1])
+
     def test_budget(self):
         root = self.mm.post(HUMAN, "root")["id"]
         for _ in range(40):

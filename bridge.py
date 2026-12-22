@@ -337,6 +337,7 @@ class Bridge:
         self.memory = Memory(self.db, cfg["project_memory"], self.policy) if "project_memory" in cfg else None
         if not self.memory:
             self.db.execute("DROP TABLE IF EXISTS project_notes")
+            self.db.execute("DROP TABLE IF EXISTS auto_topics")
         # Retain claim IDs for replay protection, never reuse stale cached text.
         self.db.execute("UPDATE seen SET question='',answer=NULL WHERE question<>'' OR answer IS NOT NULL")
         self.db.commit()
@@ -399,6 +400,18 @@ class Bridge:
         if not claimed:
             return
         thread.verify()
+        reset_key = "reset:"+root
+        cutoff = self.db.execute("SELECT v FROM control WHERE k=?", (reset_key,)).fetchone()
+        thread.reset_at = int(cutoff[0]) if cutoff else 0
+        if question in ("!reset", "重置当前会话", "reset this session"):
+            if from_peer or p.get("file_ids") or p["user_id"] != thread.original["user_id"]:
+                return
+            self.db.execute("INSERT OR REPLACE INTO control VALUES(?,?)", (reset_key, str(p["create_at"])))
+            self.db.commit()
+            self.check_channel()
+            self.mm.call("/posts", {"channel_id": self.policy.channel, "root_id": root,
+                                    "message": "Thread context reset. Shared notes are unchanged."})
+            return
         files = self.policy.files
         if files and question.startswith("!share"):
             share = re.fullmatch(r"!share[ \t]+([a-z][a-z0-9_-]{0,31})(?:[ \t]+@([a-z0-9_.-]+)[ \t]+(.+))?", question)
@@ -472,6 +485,8 @@ class Bridge:
                                 "message": msg, "props": {"peer_qa_v1": route}})
         self.db.execute("UPDATE seen SET reply=1 WHERE post=?", (p["id"],))
         self.db.commit()
+        if self.memory and command is None and not direct:
+            self.memory.remember(question, thread)
 
 
 def make_backend(cfg):

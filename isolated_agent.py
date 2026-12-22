@@ -94,3 +94,11 @@ class OfflineAgent:
 
     def ask(self, question):
         return sandbox(self.root, self.args, question.encode("utf-8"))
+
+if __name__ == "__main__":
+    # Standalone helper keeps preexec_fn outside the threaded router.
+    import json
+    settings, question = json.load(sys.stdin)
+    agent = OfflineAgent(settings)
+    if question is not None:
+        sys.stdout.buffer.write(agent.ask(question).encode("utf-8"))

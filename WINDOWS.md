@@ -1,5 +1,9 @@
 # Windows 原生客户端试运行
 
+[One Bot, isolated sessions and automatic memory / unified.py](UNIFIED.md)
+
+The separate Bot setup below applies to the legacy two-process deployment.
+
 [项目附件收发与授权](FILES.md)
 
 [工具权限、共享检索与独立离线 DM](TOOLS.md)
