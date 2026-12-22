@@ -1,0 +1,12 @@
+{
+  "kind": "hermes",
+  "port": 9571,
+  "workdir": "D:/REPLACE/OwnerWork",
+  "install": "D:/REPLACE/hermes/agent",
+  "model": "approved-model",
+  "url": "http://127.0.0.1:9572/v1",
+  "search": false,
+  "allow_draft": false,
+  "trust_account": true,
+  "python": "D:/REPLACE/hermes/agent/venv/Scripts/python.exe"
+}

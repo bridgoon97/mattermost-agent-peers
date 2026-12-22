@@ -49,7 +49,7 @@ def routes(cfg):
         allowed = {"user_id", "channel_id", "ttl_seconds", "automatic", "calls_per_hour",
                    "search", "files", "runtime", "budget", "read_roots"}
         if role == "owner":
-            allowed.update({"sources", "native_tools"})
+            allowed.update({"sources", "native_tools", "owner_harness"})
         else:
             allowed.add("kind")
             if role == "bot":
@@ -107,6 +107,13 @@ def runtimes(tasks, profile, state_dir):
                 folders.append(path)
         else:
             raise ValueError("Unknown model backend")
+        if "owner_harness" in options:
+            native = options["owner_harness"]
+            parsed = urlsplit(endpoint(native["url"], loopback=True))
+            if not parsed.port or parsed.port in ports or parsed.path:
+                raise ValueError("Separate native worker port required")
+            ports.add(parsed.port)
+            names = [*names, native["token_env"]]
         for name in names:
             value = os.environ[name]
             if not value or value in credentials or value == os.environ[cfg["mattermost_token_env"]]:

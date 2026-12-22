@@ -9,7 +9,9 @@ import time
 from types import SimpleNamespace
 from urllib.error import HTTPError
 
-from bridge import ID, NAME, checked, model_object, neutral
+import os
+from native_service import tools_for
+from bridge import JSONClient, endpoint, ID, NAME, checked, model_object, neutral
 from documents import ProjectSearch
 from owner_dm import OwnerDM
 from project_files import ProjectFiles
@@ -88,6 +90,22 @@ class Dialog(OwnerDM):
             raise
 
     def configure(self, cfg, role, options):
+        self.harness = None
+        if "owner_harness" in options:
+            h = options["owner_harness"]
+            if (role != "owner" or "native_tools" in options or not isinstance(h, dict)
+                    or set(h) != {"kind", "url", "token_env", "search", "trust_account", "routing", "allow_draft"}
+                    or type(h["allow_draft"]) is not bool
+                    or h["trust_account"] is not True or h["routing"] not in ("natural", "explicit")):
+                raise ValueError("Invalid native owner configuration")
+            key = os.environ[h["token_env"]]
+            if len(key) < 32 or key == os.environ.get(cfg["mattermost_token_env"]):
+                raise ValueError("Separate native credential required")
+            self.harness = JSONClient(endpoint(h["url"], loopback=True), key, timeout=90)
+            self.expected = dict(kind=h["kind"], allow_draft=h["allow_draft"], tools=tools_for(h["kind"], h["search"]))
+            self.natural = h["routing"] == "natural"
+            if self.harness.call("/check", {}) != self.expected:
+                raise ValueError("Unexpected native tools")
         self.browser = None
         if "read_roots" in options:
             self.browser = owner_files.Browser(options["read_roots"])
@@ -270,6 +288,26 @@ class Dialog(OwnerDM):
         self.deliver(result, **extra)
         return True
 
+    def run_native(self, text):
+        # No history, directory results, consult answers, attachments or model plans.
+        if self.role != "owner" or not text or text.startswith("!"):
+            return
+        self.charge(text, len(text.encode()))
+        self.verify()
+        if not -1000 <= time.time()*1000-self.current["create_at"] < 90000:
+            return
+        try:
+            if self.harness.call("/check", {}) != self.expected:
+                raise ValueError("Changed worker")
+            self.verify()
+            reply = self.harness.call("/ask", {"question": text, **self.expected})
+            if not isinstance(reply, dict) or not isinstance(reply.get("answer"), str) or not reply["answer"].strip():
+                raise ValueError("Invalid native reply")
+            answer = reply["answer"]
+        except (OSError, ValueError, KeyError):
+            answer = "Native worker unavailable. No fallback or automatic retry."
+        self.deliver(answer)
+
     def handle(self, post):
         props = post.get("props") or {}
         if (post.get("user_id") != self.owner or post.get("channel_id") != self.channel
@@ -303,8 +341,16 @@ class Dialog(OwnerDM):
                 return self.deliver(self.recall.manage(*op, self))
             if self.role == "owner":
                 match = re.fullmatch(r"(?:!consult|请咨询|请询问|咨询)\s*@([a-z0-9_.-]+)\s+(.+)", text)
+                if match and self.harness:
+                    return self.deliver("Consult forwarding disabled for native owner sessions.")
                 if match:
                     return self.consult(*match.groups())
+                if self.harness and not props:
+                    if text.startswith("!tools "):
+                        return self.run_native(text[7:].strip())
+                    if self.natural and not text.startswith("!") and not (
+                            self.browser and owner_files.ACTION.fullmatch(text)):
+                        return self.run_native(text)
                 if self.native and text.startswith("!tools ") and not props:
                     self.charge(text, len(text.encode()))
                     return self.deliver(offline(self.native, text[7:]))

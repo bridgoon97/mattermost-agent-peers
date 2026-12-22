@@ -1,0 +1,11 @@
+{
+  "kind": "pi",
+  "port": 9571,
+  "workdir": "/srv/owner/work",
+  "install": "/usr/local/bin/pi",
+  "model": "approved-model",
+  "url": "http://127.0.0.1:9572/v1",
+  "search": false,
+  "allow_draft": false,
+  "trust_account": true
+}

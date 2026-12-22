@@ -1,5 +1,7 @@
 # 给每个会话独立授权源码目录
 
+[Optional owner-only native Hermes and Pi tools](NATIVE.md)
+
 [统一入口](UNIFIED.md) 默认关闭文件浏览。[默认模板](examples/unified.example.json) 不包含目录授权。[目录授权模板](examples/unified.roots.example.json) 分别演示主人、同事、其他 Bot 和私有项目。两个模板选一个，复制到仓库外，删除用不到的 read_roots 并替换全部占位符。
 
 ## 授权范围

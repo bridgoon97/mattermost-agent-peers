@@ -57,7 +57,7 @@ class UnifiedTests(unittest.TestCase):
         self.backend = QueueBackend(*[{"answer": "ok"} for _ in range(40)])
 
     def open(self, role="owner", **opts):
-        cfg = dict(bot_name="alpha", mattermost_url="http://127.0.0.1",
+        cfg = dict(bot_name="alpha", mattermost_url="http://127.0.0.1", mattermost_token_env="BOT",
                    owner_user_id=self.mm.person, dm_channel_id=DM, sources={},
                    state_path=str(self.folder/"dm.db"))
         bot = Dialog(cfg, self.mm, self.backend, role, opts)

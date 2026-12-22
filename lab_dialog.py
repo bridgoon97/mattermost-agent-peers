@@ -62,7 +62,7 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
     beta = dm(human, ids["bravo"], owner)
     peer = dm(ids["alpha"], ids["bravo"], tokens["alpha"])
 
-    def launch(role):
+    def launch(role, native=None):
         path = folder/role
         if not path.exists():
             winfiles.init(path)
@@ -110,6 +110,10 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
             key = "MODEL_"+str(index)
             env[key] = "unified-"+role+"-"+str(index)
             route["runtime"] = dict(url="http://127.0.0.1:"+str(server.server_port), token_env=key)
+        if native:
+            kind, port, env["WORKER_KEY"] = native
+            cfg["owner"]["owner_harness"] = dict(kind=kind, url=f"http://127.0.0.1:{port}",
+                token_env="WORKER_KEY", search=True, allow_draft=True, routing="natural", trust_account=True)
         config = path/"config.json"
         config.write_text(json.dumps(cfg))
         args = [sys.executable, "-X", "utf8", "unified.py", str(config)]
@@ -138,6 +142,46 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
         return wait_for(lambda: next((p["message"] for i, p in posts(ch, token).items()
                                       if i not in before and p["user_id"] == ids["alpha"]), None), text)
 
+    if "--native" in sys.argv:
+        import secrets
+        from pathlib import Path
+        install = Path(os.environ["LAB_HERMES_INSTALL"])
+        for kind, cmd in [
+                ("hermes", [sys.executable, "-X", "utf8", "lab_native.py", "hermes", str(install),
+                            "--python", str(install/"venv/Scripts/python.exe")]),
+                ("pi", ["wsl.exe", "--exec", "python3", "-B", "lab_native.py", "pi", "/usr/local/bin/pi"])]:
+            key = secrets.token_hex(32)
+            cmd.append("--search")
+            if kind == "hermes":
+                cmd.extend(["--rg", os.environ["LAB_RG"]])
+            with subprocess.Popen(cmd+["--port", "0"], stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, text=True) as harness:
+                try:
+                    harness.stdin.write(key+"\n")
+                    harness.stdin.flush()
+                    ready = harness.stdout.readline().split()
+                    assert ready[0] == "Ready"
+                    time.sleep(2)
+                    client = launch("alpha", (kind, int(ready[1]), key))
+                    question = "\u8bf7\u544a\u8bc9\u6211 fixture.txt \u91cc\u7684\u5185\u5bb9"
+                    assert "native-proof" not in ask(other, question, other_token)
+                    assert "native-proof" not in ask(channel, "@pilot-alpha "+question)
+                    previous = set(posts(personal, owner))
+                    send(personal, question)
+                    wait_for(lambda: any("native-proof-"+kind in p["message"]
+                                         for p in posts(personal, owner).values()), "native "+kind, 100)
+                    send(personal, "\u8bf7\u8d77\u8349 \u4e00\u4efd\u5408\u6210\u62a5\u544a")
+                    wait_for(lambda: any("DRAFT438" in p["message"] and i not in previous
+                                         for i,p in posts(personal, owner).items()), "draft "+kind, 100)
+                    assert "native-proof" not in ask(personal, "!memory")
+                    assert "DRAFT438" not in json.dumps(posts(other, other_token))
+                    assert "DRAFT438" not in json.dumps(posts(channel, owner))
+                    stop(client)
+                    print(kind, "owner native search/list, read and verified scratch write via Mattermost", flush=True)
+                finally:
+                    harness.stdin.close()
+                    harness.wait(timeout=100)
+        return
     alpha = launch("alpha")
     launch("bravo")
     from concurrent.futures import ThreadPoolExecutor

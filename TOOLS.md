@@ -1,5 +1,7 @@
 # 工具权限与实验边界
 
+[Optional owner-only native Hermes and Pi tools](NATIVE.md)
+
 [One Bot, isolated sessions and automatic memory / unified.py](UNIFIED.md)
 
 The separate Bot setup below applies to the legacy two-process deployment.

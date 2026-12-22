@@ -1,5 +1,7 @@
 # Windows 原生客户端试运行
 
+[Optional owner-only native Hermes and Pi tools](NATIVE.md)
+
 [Scoped repository tools for owner, direct and project / read_roots](OWNER_FILES.md)
 
 [One Bot, isolated sessions and automatic memory / unified.py](UNIFIED.md)

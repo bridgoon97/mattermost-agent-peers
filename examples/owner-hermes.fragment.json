@@ -1,0 +1,11 @@
+{
+  "owner_harness": {
+    "kind": "hermes",
+    "token_env": "OWNER_SERVICE_KEY",
+    "url": "http://127.0.0.1:9571",
+    "routing": "natural",
+    "search": false,
+    "allow_draft": false,
+    "trust_account": true
+  }
+}
