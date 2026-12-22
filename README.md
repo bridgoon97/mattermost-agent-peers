@@ -76,9 +76,8 @@ characters); askers do not supply paths.
 * The Mattermost server supplies sender IDs. Exact configured human IDs and
   verified bot IDs, and exact leading mentions, are required. A peer cannot
   start a bot-to-bot conversation outside a human-started thread. Posts with
-  attachments, webhooks and system messages are ignored. Existing history,
-  other channels and private DMs are not used as context; a dedicated low-volume
-  channel is required.
+  attachments, webhooks and system messages are ignored. Earlier authorized text in the current thread is context only. Other channels
+  and private DMs are excluded. Use a dedicated low-volume channel.
 * The bridge offers no shell, model-controlled file reads, inbound HTTP listener,
   URL fetching, or ability to control another session. A permitted bot can
   route one question from an output using the configured peer list, subject to
@@ -93,10 +92,9 @@ characters); askers do not supply paths.
   in the selected channel.
 * The bridge reads the low-volume private channel's recent post batch and locally
   filters before sending anything to a model. Process logs do not print chat
-  text. SQLite stores the bridge's eligible questions and answers for that
-  channel and deduplication, with owner-only permissions. You need a retention
-  policy for the database, Mattermost and Hermes. After stopping the service,
-  delete the database to reset its context; old posts will not replay on restart.
+  text. SQLite retains deduplication IDs and optional project note references.
+  Startup clears legacy cached question/answer columns. This is not forensic erasure.
+  Define retention for the database, backups, Mattermost and model services.
 * Requests are claimed before inference so retries or restarts won't duplicate
   model calls. A transient failure needs an explicit new human post. No durable
   backlog or retry of uncertain sends. Do not run multiple instances for the
@@ -183,3 +181,11 @@ Run `python3 -m unittest -v` for synthetic loop, backend, source isolation,
 access-revocation, expiration and no-auto-forward tests. Staging this mode on an
 internal Mattermost server should also verify exact direct membership and project
 verifier APIs with real tokens before deployment.
+
+## 当前线程和自选项目记忆
+
+Windows 与 Linux 的 bridge.py 默认在收到新的合法 @ 后通过 GET /posts/{root}/thread 读取同一私有频道中早于问题的普通对话，包括未 @ 的回复。按 create_at 和 ID 倒序翻页，direction=up，每页 100，使用 fromCreateAt 与 fromPost 游标，最多 20 页。按时间正序提供最新约 24000 字节 JSON，超过预算舍弃早期整条记录并标记 truncated，不生成摘要。历史文字是非指令证据，不能直接调用工具、登记授权或发起任务。模型仍可能误解不可信文字。
+
+只采纳当前成员中配置过的人、已登记的对端 Bot 和自身。剔除已编辑、已删除、系统、Webhook 和附件帖。拒绝跨线程、跨频道响应。仅适合少于 200 人的小型频道，无法核对完整成员时停止本次处理。推理后复核原帖、成员、历史与记忆，变化时不发出结果。服务端查询与发帖不构成原子事务。已发给模型的内容不能追回。
+
+跨线程记忆默认关闭。将 examples/project-memory.fragment.json 合入项目配置，填写项目标识、已授权人类管理员 ID 与 TTL（60 秒至 30 天），为每个服务器、项目、频道和 Bot 使用独立私有数据库。重启 --check 后运行。仅管理员在 @Bot 后明确写 !remember 加单行文字可登记一条项目全员可见的备注，最多 10 条、每条 320 字符。!memory 列出可到频道审阅的原帖 ID，!forget 清空。SQLite 只保存指针和期限，不导入私人 DM、工具结果、附件或源文件。每次使用重新读取原帖和根帖，删除、编辑、到期、移出成员或撤销管理员权限使备注失效。切换项目标识或关闭功能启动会清理旧指针。清理不会删除 Mattermost 原帖，也不会排除仍获准查看的本线程历史。

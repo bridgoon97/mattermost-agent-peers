@@ -146,3 +146,5 @@ finally { Remove-Item Env:PILOT_NODE_EXE }
 - 仅暂停本次启动的服务子进程 21 秒，三个客户端应分别记录 TimeoutError。恢复后发送新的 DM 与新群聊根帖，检查 DM 回复数量、原线程计数、新线程三条回复及推理次数。测试通过 Windows terminate 停止三个进程并等待退出，随后关闭临时服务器、数据库并清理临时目录。日常前台窗口仍用 Ctrl+C。本测试没有模拟键盘操作。
 - 默认后端由 Windows 回环模拟 Hermes API。指定 PILOT_NODE_EXE 后 Bravo 改为 examples/synthetic-pi.js 合成 RPC，Alpha 和 DM 仍使用分开的模拟 Hermes 身份。没有调用真实模型或日常 Agent，未验证多人跨机器 LAN、TLS、真实模型质量或界面点击。
 - WSL 测试文件使用 Linux 原生临时目录。若在 Windows 挂载盘上运行客户端，状态和密钥仍应放在 Linux 私有文件系统，不能依赖挂载盘的 POSIX 权限映射。重启检查失败时请排查目录和权限，不要关闭校验。
+
+项目线程与记忆请参阅 [README](README.md) 的“当前线程和自选项目记忆”。同一份 PowerShell 启动命令适用。

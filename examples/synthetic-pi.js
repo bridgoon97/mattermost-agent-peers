@@ -4,7 +4,7 @@ rl.once("line", line => {
   const req = JSON.parse(line);
   if (!process.argv.includes("--no-tools") || !process.argv.includes("--offline") ||
       req.type !== "prompt" || !req.message.includes("Frame?") ||
-      req.message.includes("438") || process.env.BOT || process.env.VERIFY) process.exit(2);
+      req.message.includes("PRIVATE-438") || req.message.includes("DM-ONLY-438") || process.env.BOT || process.env.VERIFY) process.exit(2);
   const send = message => console.log(JSON.stringify(message));
   const text = JSON.stringify({answer:"20 ms", ask_peer:"pilot-alpha", question:"Confirm?"});
   send({type:"response", id:req.id, success:true});

@@ -44,7 +44,7 @@ class Model(BaseHTTPRequestHandler):
         elif "Confirm?" in prompt:
             result = json.dumps(dict(answer="confirmed"))
         else:
-            if "SHARED-20" not in prompt:
+            if "SHARED-20" not in prompt or "ordinary-frame" not in prompt:
                 return self.send_error(400)
             result = json.dumps(dict(answer="public", ask_peer="pilot-bravo", question="Frame?"))
         self.reply({"choices": [{"message": {"content": result}}]})
@@ -109,6 +109,10 @@ def scenario(lab, stack, folder, model):
         if child.poll() is None:
             child.terminate()
         child.wait(timeout=6)
+        if not child.stderr.closed:
+            child.diagnostics = child.stderr.read()
+            if "skipped" in child.diagnostics:
+                print(child.diagnostics, flush=True)
 
     for role in ("alpha", "bravo", "private"):
         path = folder/role
@@ -161,9 +165,11 @@ def scenario(lab, stack, folder, model):
     def replies(root):
         return [p for p in posts(channel) if p.get("root_id") == root]
 
-    root = send(channel, "@pilot-alpha ask about frame")
-    wait_for(lambda: len(replies(root)) == 3, "peer turns")
-    thread = sorted(replies(root), key=lambda p:p["create_at"])
+    root = send(channel, "human root")
+    send(channel, "ordinary-frame evidence", root)
+    send(channel, "@pilot-alpha ask about frame", root)
+    wait_for(lambda: len(replies(root)) == 5, "peer turns")
+    thread = sorted([p for p in replies(root) if p["user_id"] != human], key=lambda p:p["create_at"])
     assert [p["user_id"] for p in thread] == [ids["alpha"], ids["bravo"], ids["alpha"]]
     assert "confirmed" in thread[-1]["message"]
     print("owner -> alpha -> bravo -> alpha, same thread", flush=True)
@@ -183,17 +189,19 @@ def scenario(lab, stack, folder, model):
     assert lab.stdout.readline().strip() == "resumed"
     send(dm, "!ask notes after reconnect")
     wait_for(lambda: sum("DM-ONLY-438" in p["message"] for p in posts(dm)) == 2, "reconnect")
-    second = send(channel, "@pilot-alpha ask about frame again")
-    wait_for(lambda: len(replies(second)) == 3, "peer reconnection")
+    second = send(channel, "ordinary-frame again")
+    send(channel, "@pilot-alpha ask about frame again", second)
+    wait_for(lambda: len(replies(second)) == 4, "peer reconnection")
     time.sleep(4)
-    assert len(replies(second)) == 3 and len(replies(root)) == 5
+    assert len(replies(second)) == 4 and len(replies(root)) == 7
     assert len(Model.calls) == before + (3 if os.environ.get("PILOT_NODE_EXE") else 4)
-    assert all("438" not in prompt for role, prompt in Model.calls if role != "private")
-    assert "438" not in json.dumps(posts(channel))
+    assert all("PRIVATE-438" not in prompt and "DM-ONLY-438" not in prompt
+               for role, prompt in Model.calls if role != "private")
+    assert not any(marker in json.dumps(posts(channel)) for marker in ("PRIVATE-438", "DM-ONLY-438"))
     for child in processes:
         assert child.poll() is None
         stop(child)
-        errors = child.stderr.read()
+        errors = child.diagnostics
         assert "TimeoutError" in errors, errors
     print("21s outage, three timeouts, recovered DM and 3 peer replies, no duplicates or group leak, three CLI stopped", flush=True)
 

@@ -31,7 +31,15 @@ def state(path):
     lock = os.fdopen(fd, "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        return lock, sqlite3.connect(path)
+        # Also create private files when embedded without the CLI umask.
+        state_fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            info = os.fstat(state_fd)
+            if info.st_nlink != 1 or info.st_mode & 0o077:
+                raise ValueError("State must have one private name")
+            return lock, sqlite3.connect(path)
+        finally:
+            os.close(state_fd)
     except BaseException:
         lock.close()
         raise

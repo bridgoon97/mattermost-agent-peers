@@ -33,16 +33,23 @@ class Handler(BaseHTTPRequestHandler):
         message = "!ask notes synthetic?" if owner else "@hermes-peer synthetic?"
         if path == "/synthetic-status":
             result = {"polls": self.server.polls, "sent": self.server.sent}
+        elif path == "/api/v4/users/"+HUMAN:
+            result = dict(id=HUMAN, is_bot=False)
         elif path == "/api/v4/users/me":
             result = dict(id=user, username=name, is_bot=True)
         elif path == "/api/v4/channels/" + channel:
             result = dict(id=channel, type="D" if owner else "P", name=HUMAN + "__" + user)
         elif path == "/api/v4/channels/" + DM + "/members":
             result = [{"user_id": i} for i in (HUMAN, DM_BOT)]
+        elif path == "/api/v4/channels/" + CHANNEL + "/members":
+            result = [dict(channel_id=CHANNEL, user_id=i) for i in (A, HUMAN)]
+        elif path == "/api/v4/posts/" + "p"*26:
+            result = self.server.current
         elif path == "/api/v4/channels/" + channel + "/posts":
             self.server.polls += 1
             result = {"posts": {"p": dict(id="p"*26, user_id=HUMAN, channel_id=channel,
                                           create_at=int(time.time()*1000)+1, message=message)}}
+            self.server.current = result["posts"]["p"]
         elif path == "/v1/toolsets":
             result = []
         elif path == "/v1/chat/completions":

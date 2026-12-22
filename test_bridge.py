@@ -21,17 +21,30 @@ class TestMattermost:
             B: {"id": B, "username": "pi-peer", "is_bot": True},
         }
         self.channel_type = "P"
+        self.members = {A, B, HUMAN}
 
     def turn(self, actor):
         def call(path, body=None):
             if path == "/users/me":
                 return self.who[actor]
+            if path == "/users/"+HUMAN:
+                return dict(id=HUMAN, is_bot=False)
             if path.startswith("/users/"):
                 return self.who[path.split("/")[-1]]
             if path == "/channels/" + CHANNEL:
                 return {"id": CHANNEL, "type": self.channel_type}
             if path.startswith("/channels/" + CHANNEL + "/posts?"):
                 return {"posts": self.posts.copy()}
+            if path.startswith("/channels/" + CHANNEL + "/members?"):
+                return [dict(channel_id=CHANNEL, user_id=i) for i in self.members]
+            if "/thread?" in path:
+                root = path.split("/")[2]
+                from urllib.parse import parse_qs
+                args = parse_qs(path.split("?")[1])
+                cursor = int(args["fromCreateAt"][0]), args["fromPost"][0]
+                items = sorted(((p["create_at"], i) for i,p in self.posts.items()
+                                if p.get("root_id") == root and (p["create_at"], i) < cursor), reverse=True)
+                return {"posts": {i: self.posts[i] for _,i in items[:int(args["perPage"][0])]}}
             if path.startswith("/posts/"):
                 return self.posts[path.split("/")[-1]]
             if path == "/posts":
