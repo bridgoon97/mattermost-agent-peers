@@ -1,0 +1,18 @@
+{
+  "project_files": {
+    "audience_ids": [
+      "hhhhhhhhhhhhhhhhhhhhhhhhhh",
+      "aaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbb"
+    ],
+    "download": false,
+    "output_dir": "/path/to/dedicated-generated-output",
+    "artifacts": {
+      "summary": {
+        "name": "summary.md",
+        "sha256": "replace-with-reviewed-lowercase-sha256",
+        "requester_ids": ["hhhhhhhhhhhhhhhhhhhhhhhhhh"]
+      }
+    }
+  }
+}

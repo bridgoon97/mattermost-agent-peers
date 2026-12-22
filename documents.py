@@ -25,16 +25,22 @@ def relative_parts(value):
 
 
 def read_regular(path, remaining):
+    if path.suffix.lower() not in {".txt", ".md", ".json", ".yaml", ".yml", ".csv", ".toml"}:
+        raise ValueError("Unapproved text extension")
+    raw = bounded_file(path, remaining)
+    if b"\0" in raw:
+        raise ValueError("Expected text")
+    return raw.decode("utf-8"), len(raw)
+
+
+def bounded_file(path, remaining):
     # Walk every component by descriptor. Symlinks and TOCTOU pathname swaps cannot
     # redirect an already opened directory descriptor to a different pathname.
     pieces = path.parts
     if not path.is_absolute() or len(pieces) < 2 or ".." in pieces:
         raise ValueError("Source must be a fixed absolute path")
-    if path.suffix.lower() not in {".txt", ".md", ".json", ".yaml", ".yml", ".csv", ".toml"}:
-        raise ValueError("Unapproved text extension")
     if portable.WINDOWS:
-        raw = portable.winfiles.read_bytes(path, remaining)
-        return raw.decode("utf-8"), len(raw)
+        return portable.winfiles.read_bytes(path, remaining, binary=True)
     dfd = os.open("/", os.O_RDONLY | os.O_DIRECTORY)
     try:
         for part in pieces[1:-1]:
@@ -47,9 +53,9 @@ def read_regular(path, remaining):
             if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_size > remaining:
                 raise ValueError("Source must be a bounded, non-hardlinked regular file")
             raw = stream.read(remaining + 1)
-            if len(raw) > remaining or b"\0" in raw:
+            if len(raw) > remaining:
                 raise ValueError("Source must be bounded UTF-8 text")
-            return raw.decode("utf-8"), len(raw)
+            return raw
     finally:
         os.close(dfd)
 

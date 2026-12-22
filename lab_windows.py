@@ -13,7 +13,10 @@ import threading
 import time
 from urllib.request import Request, build_opener, ProxyHandler
 from urllib.error import HTTPError
-from bridge import RejectRedirect
+from bridge import RejectRedirect, JSONClient
+from hashlib import sha256
+from project_files import upload
+from test_project_files import chart
 import winfiles
 
 
@@ -39,6 +42,10 @@ class Model(BaseHTTPRequestHandler):
         self.calls.append((role, prompt))
         if role == "private":
             result = "DM-ONLY-438" if "PRIVATE-438" in prompt else "missing"
+        elif "untrusted_attachments" in prompt:
+            if not any(x in prompt for x in ("human-fixture", "approved-report", "width")):
+                return self.send_error(400)
+            result = json.dumps(dict(answer="Received evidence"))
         elif role == "bravo":
             result = json.dumps(dict(answer="20 ms", ask_peer="pilot-alpha", question="Confirm?"))
         elif "Confirm?" in prompt:
@@ -87,7 +94,7 @@ def scenario(lab, stack, folder, model):
         row = api("users", dict(username=name, email=name+"@example.invalid", password=password), creator)
         return row["id"], api("users/login", dict(login_id=row["email"], password=password))
 
-    _, admin = user("lab-admin")
+    administrator, admin = user("lab-admin")
     human, owner = user("pilot-owner", admin)
     team = api("teams", dict(name="pilot-lab", display_name="Pilot lab", type="I"), admin)["id"]
     channel = api("channels", dict(team_id=team, name="pilot-chat", display_name="Lab", type="P"), admin)["id"]
@@ -131,6 +138,15 @@ def scenario(lab, stack, folder, model):
         else:
             other = "bravo" if role == "alpha" else "alpha"
             cfg.update(channel_id=channel, human_ids=[human], peers={ids[other]: "pilot-"+other})
+            output = path/"generated"
+            winfiles.init(output)
+            grants = {}
+            for alias, name, data in (("report", "report.md", b"approved-report"),
+                                      ("chart", "chart.png", chart())):
+                (output/name).write_bytes(data)
+                grants[alias] = dict(name=name, sha256=sha256(data).hexdigest(), requester_ids=[human])
+            cfg["project_files"] = dict(audience_ids=[human, administrator, ids["alpha"], ids["bravo"]],
+                                        download=True, output_dir=str(output), artifacts=grants)
             if role == "alpha":
                 shared = path/"public.md"
                 shared.write_text("Frame SHARED-20")
@@ -165,6 +181,18 @@ def scenario(lab, stack, folder, model):
     def replies(root):
         return [p for p in posts(channel) if p.get("root_id") == root]
 
+    client = JSONClient(base+"/api/v4", owner)
+    info = upload(client, channel, "input.txt", b"human-fixture")
+    incoming = api("posts", dict(channel_id=channel, message="@pilot-alpha review this",
+                                 file_ids=[info["id"]]), owner)["id"]
+    wait_for(lambda: any("Received evidence" in p["message"] for p in replies(incoming)), "human file")
+    for source, target, alias in (("alpha", "bravo", "report"), ("bravo", "alpha", "chart")):
+        release = send(channel, f"@pilot-{source} !share {alias} @pilot-{target} Frame?")
+        wait_for(lambda: any("Received evidence" in p["message"] for p in replies(release)), "peer file")
+        delivered = next(p for p in replies(release) if p["user_id"] == ids[source])
+        assert client.exchange("/files/"+delivered["file_ids"][0]) == (
+            chart() if alias == "chart" else b"approved-report")
+    print("human text, alpha -> bravo report, bravo -> alpha PNG, owner downloads verified", flush=True)
     root = send(channel, "human root")
     send(channel, "ordinary-frame evidence", root)
     send(channel, "@pilot-alpha ask about frame", root)

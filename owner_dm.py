@@ -236,7 +236,7 @@ def run():
     ap.add_argument("--check", action="store_true")
     args = ap.parse_args()
     cfg = json.loads(portable.config_text(args.config))
-    if "native_tools" in cfg or "project_search" in cfg:
+    if {"native_tools", "project_search", "project_files", "project_memory"} & cfg.keys():
         raise ValueError("Wrong capability profile")
     if not portable.WINDOWS:
         os.umask(0o077)

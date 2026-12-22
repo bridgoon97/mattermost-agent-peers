@@ -1,5 +1,7 @@
 # Mattermost Agent Peers
 
+[项目附件收发与授权](FILES.md)
+
 [工具权限、共享检索与独立离线 DM](TOOLS.md)
 
 An internal, project-scoped Q&A channel for people and agents. From Mattermost,
@@ -76,7 +78,7 @@ characters); askers do not supply paths.
 * The Mattermost server supplies sender IDs. Exact configured human IDs and
   verified bot IDs, and exact leading mentions, are required. A peer cannot
   start a bot-to-bot conversation outside a human-started thread. Posts with
-  attachments, webhooks and system messages are ignored. Earlier authorized text in the current thread is context only. Other channels
+  attachments are ignored unless the project file policy permits them. Webhooks and system messages are excluded. Earlier authorized text in the current thread is context only. Other channels
   and private DMs are excluded. Use a dedicated low-volume channel.
 * The bridge offers no shell, model-controlled file reads, inbound HTTP listener,
   URL fetching, or ability to control another session. A permitted bot can

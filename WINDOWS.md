@@ -1,5 +1,7 @@
 # Windows 原生客户端试运行
 
+[项目附件收发与授权](FILES.md)
+
 [工具权限、共享检索与独立离线 DM](TOOLS.md)
 
 每位同事使用自己的普通 Windows 账户。服务仍在 WSL。客户端只发起出站请求，不需要 WSL、Hapi、管理员权限、入站端口或第三方 Python 包。先用合成资料完成下列测试。不要复制日常 Agent 目录、聊天、个人密钥或整盘资料。
@@ -108,10 +110,10 @@ if ($LASTEXITCODE -eq 0) { & $py -X utf8 .\owner_dm.py $config }
 
 | 场景 | 运行方法 | 本次结果 |
 |---|---|---|
-| Windows CPython 3.11 x64 | 第 1 步，指定 Node | 25 通过，创建 symlink 权限不足跳过 1，junction 与硬链接均已验证 |
+| Windows CPython 3.11 x64 | 第 1 步，指定 Node | 41 通过，跳过 Linux 探针和无权限创建的 symlink，junction 与硬链接均已验证 |
 | 两个独立 Windows 进程模拟跨端 | 下述 fixture 与客户端均在 Windows | 合成 HTTP 通过 |
 | Windows 到隔离 WSL | 下述步骤 | Windows → WSL 回环模拟 API 已通过 |
-| Linux / WSL | 项目目录运行 python3 -B -m unittest discover -v | WSL Python 3.12.3 通过 18 项，跳过 8 项 Windows 专属测试 |
+| Linux / WSL | 项目目录运行 env PILOT_BWRAP_TEST=1 python3 -B -m unittest discover -v | WSL Python 3.12.3 通过 35 项，跳过 8 项 Windows 专属测试 |
 | Windows → 真实 WSL Mattermost 11.7.17 | 第 6 节 | 合成 Hermes HTTP 和合成 Pi RPC 联调通过 |
 | 实际 LAN、两台 PC、真实模型 | 独立测试 Bot 与合成资料验收 | 待实测 |
 
@@ -133,7 +135,7 @@ finally { Remove-Item Env:PILOT_WSL_FIXTURE }
 
 ~~~powershell
 & $py -X utf8 -m unittest discover -v
-wsl.exe --exec python3 -B -m unittest discover -v
+wsl.exe --exec env PILOT_BWRAP_TEST=1 python3 -B -m unittest discover -v
 $env:PILOT_WSL_SOFTWARE = Read-Host 'WSL lab software root (absolute Linux path)'
 & $py -X utf8 lab_windows.py
 $env:PILOT_NODE_EXE = (Get-Command node.exe -CommandType Application | Select-Object -First 1).Source
@@ -142,7 +144,7 @@ finally { Remove-Item Env:PILOT_NODE_EXE }
 ~~~
 
 - WSL 在 /tmp 新建仅当前用户可访问的临时目录。PostgreSQL 使用独立 initdb、随机端口编号和目录内的 Unix 套接字，不监听 TCP。Mattermost 用全新配置绑定 127.0.0.1 随机端口，关闭插件、公开注册和邮件通知。Windows 先核对本次随机站点标记，再用临时管理员创建合成普通用户、私有频道、三个普通 Bot 及 DM。管理员凭证不会交给客户端。项目验证使用 Alpha 的临时 Bot token。此测试仅用于可信单用户实验机。
-- 两个 bridge.py 和一个 owner_dm.py 都先跑 --check 再启动。普通用户身份通过 API 发起 @，核对同一 root 下 Alpha、Bravo、Alpha 三条回复。再在该线程申请 notes，核对 DM 通知的 root 和 origin，消费一次后第二次批准必须被拒绝。只有 DM 后端收到 PRIVATE-438，群聊不得包含 438。
+- 两个 bridge.py 和一个 owner_dm.py 都先跑 --check 再启动。普通用户和 Bot 先互传合成文本、报告和图，核对认证下载。普通用户身份通过 API 发起 @，核对同一 root 下 Alpha、Bravo、Alpha 三条回复。再在该线程申请 notes，核对 DM 通知的 root 和 origin，消费一次后第二次批准必须被拒绝。只有 DM 后端收到 PRIVATE-438，群聊不得包含 438。
 - 仅暂停本次启动的服务子进程 21 秒，三个客户端应分别记录 TimeoutError。恢复后发送新的 DM 与新群聊根帖，检查 DM 回复数量、原线程计数、新线程三条回复及推理次数。测试通过 Windows terminate 停止三个进程并等待退出，随后关闭临时服务器、数据库并清理临时目录。日常前台窗口仍用 Ctrl+C。本测试没有模拟键盘操作。
 - 默认后端由 Windows 回环模拟 Hermes API。指定 PILOT_NODE_EXE 后 Bravo 改为 examples/synthetic-pi.js 合成 RPC，Alpha 和 DM 仍使用分开的模拟 Hermes 身份。没有调用真实模型或日常 Agent，未验证多人跨机器 LAN、TLS、真实模型质量或界面点击。
 - WSL 测试文件使用 Linux 原生临时目录。若在 Windows 挂载盘上运行客户端，状态和密钥仍应放在 Linux 私有文件系统，不能依赖挂载盘的 POSIX 权限映射。重启检查失败时请排查目录和权限，不要关闭校验。

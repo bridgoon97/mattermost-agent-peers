@@ -22,4 +22,4 @@
 
 ## 验证范围
 
-Windows 29 项通过，跳过 Linux 探针及无权限创建的符号链接。WSL 使用 env PILOT_BWRAP_TEST=1 python3 -B -m unittest discover，23 项通过，8 项 Windows 用例跳过。可选探针使用测试环境自带 dash、Python 3.12 和动态库创建最小临时根，验证只读、无宿主文件、无继承凭据、跨调用无状态及 IPv4、Unix 套接字拒绝。WSL 上仅探测隔离机制，原生 DM 正向入口和真实模型未验收。真实临时 Mattermost 通过 Windows CLI 的共享检索、模拟 Pi/Hermes 互问、审批重放拒绝、断线恢复和 DM 隔离。
+Windows 41 项通过，跳过 Linux 探针及无权限创建的符号链接。WSL 使用 env PILOT_BWRAP_TEST=1 python3 -B -m unittest discover，35 项通过，8 项 Windows 用例跳过。可选探针使用测试环境自带 dash、Python 3.12 和动态库创建最小临时根，验证只读、无宿主文件、无继承凭据、跨调用无状态及 IPv4、Unix 套接字拒绝。WSL 上仅探测隔离机制，原生 DM 正向入口和真实模型未验收。真实临时 Mattermost 通过 Windows CLI 的共享检索、模拟 Pi/Hermes 互问、审批重放拒绝、断线恢复和 DM 隔离。

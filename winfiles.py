@@ -116,14 +116,14 @@ def opened(path, *, directory=False, create=False, exclusive=False, read=False, 
         K.CloseHandle(h)
 
 
-def read_bytes(path, limit, protected=False):
+def read_bytes(path, limit, protected=False, *, binary=False):
     with opened(path, read=True) as h:
         if protected:
             private(h)
         buf = c.create_string_buffer(limit + 1)
         count = w.DWORD()
         require(K.ReadFile(h, buf, len(buf), ref(count), None))
-        if count.value > limit or b"\0" in buf.raw[:count.value]:
+        if count.value > limit or (not binary and b"\0" in buf.raw[:count.value]):
             raise ValueError("Expected bounded text")
         return buf.raw[:count.value]
 

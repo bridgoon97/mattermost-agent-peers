@@ -18,6 +18,7 @@ from uuid import uuid4
 from approval import ALIAS, RequestQueue
 from documents import ProjectSearch
 from thread_context import Thread, Memory
+from project_files import ProjectFiles
 
 ID = re.compile(r"[a-z0-9]{26}")
 NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
@@ -54,16 +55,19 @@ class JSONClient:
 
     def call(self, path, body=None):
         data = None if body is None else json.dumps(body).encode()
+        return json.loads(self.exchange(path, data))
+
+    def exchange(self, path, data=None, content_type="application/json", limit=MAX_API_BYTES):
         req = Request(self.base + path, data=data, headers={
             "Authorization": "Bearer " + self.token,
-            "Content-Type": "application/json",
-            "Accept": "application/json",
+            "Content-Type": content_type,
+            "Accept": "*/*",
         })
         with self.opener.open(req, timeout=self.timeout) as res:
-            payload = res.read(MAX_API_BYTES + 1)
-            if len(payload) > MAX_API_BYTES:
+            payload = res.read(limit + 1)
+            if len(payload) > limit:
                 raise ValueError("Oversize API response")
-            return json.loads(payload)
+            return payload
 
 
 def checked(pattern, value):
@@ -86,6 +90,7 @@ class Policy:
                 or self.humans & self.peers.keys() or self.name in self.peers.values()
                 or len(set(self.peers.values())) != len(self.peers)):
             raise ValueError("Human IDs, peer IDs and self must be distinct; require at least one human")
+        self.files = ProjectFiles(cfg["project_files"], self) if "project_files" in cfg else None
         self.mention = re.compile(r"^@" + re.escape(self.name) + r"[ \t]+(.*)$", re.S)
 
     def intake(self, post):
@@ -93,7 +98,8 @@ class Policy:
         if (post.get("channel_id") != self.channel
                 or author not in self.humans | self.peers.keys()
                 or post.get("type", "") or post.get("delete_at", 0) or post.get("edit_at")
-                or post.get("file_ids") or post.get("metadata", {}).get("files")
+                or ((post.get("file_ids") or (post.get("metadata") or {}).get("files"))
+                    and not (self.files and self.files.download and post.get("file_ids")))
                 or post.get("props", {}).get("from_webhook")
                 or post.get("props", {}).get("attachments")):
             return None
@@ -393,6 +399,35 @@ class Bridge:
         if not claimed:
             return
         thread.verify()
+        files = self.policy.files
+        if files and question.startswith("!share"):
+            share = re.fullmatch(r"!share[ \t]+([a-z][a-z0-9_-]{0,31})(?:[ \t]+@([a-z0-9_.-]+)[ \t]+(.+))?", question)
+            if not share or from_peer or p.get("file_ids"):
+                return
+            alias, peer, task = share.groups()
+            if peer and (peer not in {name for uid, name in self.policy.peers.items() if uid in thread.allowed}
+                         or hops >= MAX_BOT_PER_THREAD-1
+                         or task.lstrip().startswith("!")):
+                return
+            if peer:
+                uid = next(uid for uid, name in self.policy.peers.items() if name == peer)
+                account = self.mm.call("/users/"+uid)
+                if (account.get("id") != uid or account.get("username") != peer
+                        or account.get("is_bot") is not True or account.get("delete_at")):
+                    return
+            self.check_channel()
+            ident = files.send(thread, alias)
+            self.check_channel()
+            files.verify(thread)
+            message = "@"+peer+" "+neutral(task, 1000) if peer else "Approved output: "+alias
+            self.mm.call("/posts", {"channel_id": self.policy.channel, "root_id": root,
+                                    "message": message, "file_ids": [ident],
+                                    "props": {"peer_qa_v1": bool(peer)}})
+            self.db.execute("UPDATE seen SET reply=1 WHERE post=?", (p["id"],))
+            self.db.commit()
+            return
+        if p.get("file_ids") and question.startswith("!"):
+            return
         command = self.memory.command(question, thread) if self.memory and question else None
         peers = self.policy.peers if hops < MAX_BOT_PER_THREAD - 1 else {}
         direct = re.fullmatch(r"!request[ \t]+([a-z][a-z0-9_-]{0,31})", question)
@@ -411,8 +446,13 @@ class Bridge:
             if self.search:
                 self.check_channel()
                 evidence = {"public": self.ref, "shared_excerpts": self.search.search(question)}
+            if p.get("file_ids"):
+                self.check_channel()
+                history["untrusted_attachments"] = files.receive(thread)
+                aliases = ()
+                peers = {}
             raw = self.backend.ask(prompt(question, history, evidence, peers.values(), aliases))
-            requested = model_object(raw).get("request_source") if self.requests else None
+            requested = model_object(raw).get("request_source") if self.requests and not p.get("file_ids") else None
         self.check_channel()
         thread.verify()
         if command is None and not direct:
@@ -426,6 +466,8 @@ class Bridge:
         else:
             msg, route = self.policy.render(raw, bool(peers))
         self.check_channel()
+        if p.get("file_ids"):
+            files.verify(thread)
         self.mm.call("/posts", {"channel_id": self.policy.channel, "root_id": root,
                                 "message": msg, "props": {"peer_qa_v1": route}})
         self.db.execute("UPDATE seen SET reply=1 WHERE post=?", (p["id"],))
