@@ -1,5 +1,7 @@
 # 一个 Bot 的独立会话
 
+[中文指南：管理员部署、Agent 配置、权限和日常使用](ADMIN_USER_GUIDE.zh-CN.md)
+
 [Switch-inspired reliability, delivery receipts and intranet boundaries](SWITCH_DESIGN.md)
 
 [Optional owner-only native Hermes and Pi tools](NATIVE.md)

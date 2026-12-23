@@ -1,5 +1,7 @@
 # Mattermost Agent Peers
 
+[中文指南：管理员部署、Agent 配置、权限和日常使用](ADMIN_USER_GUIDE.zh-CN.md)
+
 [Optional owner-only native Hermes and Pi tools](NATIVE.md)
 
 [Scoped repository tools for owner, direct and project / read_roots](OWNER_FILES.md)
