@@ -64,3 +64,9 @@ class FollowTests(unittest.TestCase):
         self.assertIn('repo',self.mm.published[-1]['message']);self.assertNotIn(str(root),self.mm.published[-1]['message'])
         self.post('@hermes-peer ordinary question')
         self.assertNotIn('PRIVATE-MARKER-438',' '.join(self.agent.backend.prompts))
+
+    def test_own_peer_relay_already_makes_thread_ambiguous(self):
+        first=self.post('@hermes-peer synthetic question')
+        self.mm.post(A,'@pi-peer please clarify',first['id'],props={'peer_qa_v1':True})
+        self.post('natural follow before peer reply',first['id'])
+        self.assertEqual(len(self.agent.backend.prompts),1)

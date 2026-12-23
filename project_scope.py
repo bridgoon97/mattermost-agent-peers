@@ -73,7 +73,7 @@ def verify(db,thread):
             raise ValueError('Foreign thread evidence')
         if item.get('user_id') in thread.policy.peers: raise ValueError('Multiple agents in thread')
         text=item.get('message')
-        if item.get('user_id') in thread.policy.humans and isinstance(text,str):
+        if (item.get('user_id') in thread.policy.humans or (item.get('user_id')==thread.policy.own_id and (item.get('props') or {}).get('peer_qa_v1') is True)) and isinstance(text,str):
             targets={v.casefold() for v in re.findall(r'@([a-zA-Z0-9_.-]+)',text)}
             if targets & {name.casefold() for name in peers}: raise ValueError('Another agent addressed')
     thread.verify()
