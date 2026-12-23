@@ -2,6 +2,8 @@
 from contextlib import contextmanager
 import sqlite3
 import sys
+import time
+from urllib.error import HTTPError
 
 from transport import ID, identifier
 
@@ -18,8 +20,8 @@ FAILURES = (OSError, ValueError, KeyError, sqlite3.Error)
 
 
 def enabled(value):
-    if type(value) is not bool:
-        raise ValueError("status_updates must be true or false")
+    if type(value) is not bool and value != "reaction":
+        raise ValueError("status_updates must be false, true (posts), or reaction")
     return value
 
 
@@ -69,11 +71,102 @@ def update(receipts, mm, event, phase, verify, *, expected="working"):
         print("Status edit not confirmed:",type(error).__name__,file=sys.stderr)
 
 
+# Reserved per-bot working emoji. The bridge owns only its exact user/post pair.
+WORKING_EMOJI = "eyes"
+
+
+def reactions(receipts, mm, event):
+    rows=mm.call("/posts/"+identifier(ID,event)+"/reactions")
+    # Mattermost can return null for an empty set.
+    if rows is None: rows=[]
+    if not isinstance(rows,list) or len(rows)>2000 or any(not isinstance(r,dict) for r in rows):
+        raise ValueError("Unverified reaction response")
+    return [r for r in rows if r.get("user_id")==receipts.bot and
+            r.get("post_id")==event and r.get("emoji_name")==WORKING_EMOJI]
+
+
+def reaction_table(receipts):
+    receipts.db.execute("""CREATE TABLE IF NOT EXISTS working_reactions(
+        event TEXT PRIMARY KEY, channel TEXT NOT NULL, root TEXT NOT NULL,
+        bot TEXT NOT NULL, attempted INTEGER NOT NULL)""")
+    receipts.db.commit()
+
+
+def cleanup_reaction(receipts, mm, event):
+    """Idempotent delete of our recorded working marker only; no answer is implied."""
+    row=receipts.db.execute("SELECT channel,root,bot FROM working_reactions WHERE event=?",(event,)).fetchone()
+    if not row: return
+    channel,root,bot=row
+    if bot!=receipts.bot: raise ValueError("Working marker belongs to another bot")
+    if mm.call("/users/me").get("id")!=bot: raise ValueError("Working marker token changed")
+    try:
+        post=mm.call("/posts/"+identifier(ID,event))
+        if (not isinstance(post,dict) or post.get("id")!=event or post.get("channel_id")!=channel
+                or (post.get("root_id") or event)!= (root or event)):
+            raise ValueError("Working marker route changed")
+        if reactions(receipts,mm,event):
+            mm.call("/users/"+bot+"/posts/"+event+"/reactions/"+WORKING_EMOJI,method="DELETE")
+            if reactions(receipts,mm,event): raise ValueError("Working marker still present")
+    except HTTPError as exc:
+        # Not found/deleted source is no longer visible; 403/transport errors
+        # keep the record for a later authorized cleanup attempt.
+        if exc.code!=404: raise
+    receipts.db.execute("DELETE FROM working_reactions WHERE event=?",(event,))
+    receipts.db.commit()
+
+
+def reconcile(receipts,mm):
+    """At startup/reconnect, settle stale own markers without replaying requests."""
+    reaction_table(receipts)
+    for (event,) in receipts.db.execute("SELECT event FROM working_reactions ORDER BY attempted LIMIT 16").fetchall():
+        try: cleanup_reaction(receipts,mm,event)
+        except FAILURES as error:
+            print("Working reaction cleanup pending:",type(error).__name__,file=sys.stderr)
+
+
+@contextmanager
+def react(receipts,mm,event,channel,root,verify):
+    verify()
+    reaction_table(receipts)
+    claimed=False
+    try:
+        # Do not delete a pre-existing manual marker under our own bot identity.
+        if not reactions(receipts,mm,event) and receipts.db.execute("SELECT count(*) FROM working_reactions").fetchone()[0]<128:
+            verify()
+            claimed=bool(receipts.db.execute("INSERT OR IGNORE INTO working_reactions VALUES(?,?,?,?,?)",
+                           (identifier(ID,event),identifier(ID,channel),root,receipts.bot,int(time.time()))).rowcount)
+            receipts.db.commit()
+            if claimed:
+                ack=mm.call("/reactions",dict(user_id=receipts.bot,post_id=event,emoji_name=WORKING_EMOJI))
+                if not isinstance(ack,dict) or (ack.get("user_id"),ack.get("post_id"),ack.get("emoji_name"))!=(receipts.bot,event,WORKING_EMOJI):
+                    raise ValueError("Working reaction acknowledgement uncertain")
+    except FAILURES as error:
+        print("Working reaction not confirmed:",type(error).__name__,file=sys.stderr)
+    try:
+        verify()
+        # A transient typing signal expires server-side. Persistent reaction is
+        # the actual long-turn indicator; no background heartbeat or new post.
+        try:
+            mm.call("/users/"+receipts.bot+"/typing",dict(channel_id=channel,parent_id=root or ""))
+        except FAILURES as error:
+            print("Typing event unavailable:",type(error).__name__,file=sys.stderr)
+        yield
+    finally:
+        if claimed:
+            try: cleanup_reaction(receipts,mm,event)
+            except FAILURES as error:
+                print("Working reaction cleanup pending:",type(error).__name__,file=sys.stderr)
+
+
 @contextmanager
 def show(active, receipts, mm, event, channel, root, verify, waiting=lambda:False):
     """Send a single opt-in status, and settle it only from observed receipts."""
     if not active:
         yield
+        return
+    if active == "reaction":
+        with react(receipts,mm,event,channel,root,verify):
+            yield
         return
     verify()  # never bypass authorization to display status
     started=False

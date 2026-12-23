@@ -8,7 +8,7 @@
     "model": "hermes-agent"
   },
   "owner": {
-    "status_updates": false,
+    "status_updates": "reaction",
     "user_id": "11111111111111111111111111",
     "channel_id": "22222222222222222222222222",
     "runtime": {
@@ -40,7 +40,7 @@
     }
   ],
   "project": {
-    "status_updates": false,
+    "status_updates": "reaction",
     "addressing": {"11111111111111111111111111": "all"},
     "allow_temporary_addressing": false,
     "temporary_read_roots": {},

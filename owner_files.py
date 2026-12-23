@@ -22,8 +22,16 @@ SYSTEM = {"appdata", "programdata", "windows", "system32", "program files",
           "hermes", "codex", "chrome", "firefox", "edge", "mattermost", "ssh",
           "aws", "gcloud", "azure", "gnupg", "secrets", "backups", "keys", "logs", "cache", "__pycache__", "node_modules",
           "keychains", "sessions", "models", "venv", "dist", "build"}
-ACTION = re.compile(r"^(?:请)?(?:帮我)?(下一页|next\b|递归浏览|读取|读一下|打开|查看|列出|浏览|搜索|查找|read\b|list\b|search\b)"
+ACTION = re.compile(r"^(?:请)?(?:帮我)?(继续列出|继续搜索|下一页|next\b|递归浏览|读取|读一下|打开|查看|列出|浏览|搜索|查找|read\b|list\b|search\b)"
                     r"\s*(?:目录|文件夹|文件)?\s*(.*)$", re.I)
+NEXT = re.compile(r"^(?:下一页|继续列出|继续搜索|next)(?:\s+[0-9a-f]{20})?$",re.I)
+NEXT_WORDS = {"下一页","继续列出","继续搜索","next"}
+
+
+def is_next(text):
+    return bool(NEXT.fullmatch(text.strip()))
+
+
 HELP = '请明确指定已授权的本机绝对路径，例如 读取 "完整路径" 总结内容、列出 "目录路径" 或 搜索 "目录路径" 关键词。'
 DENIED = "无法安全访问。请检查授权范围、链接、敏感名称、文件类型和大小。"
 
@@ -155,6 +163,14 @@ else:
             os.close(fd)
 
 
+def path_identity(handle, path):
+    if WINDOWS:
+        return identity(handle,path)
+    canonical(handle,path)
+    info=os.fstat(handle)
+    return mount_id(handle),info.st_dev,info.st_ino
+
+
 @contextmanager
 def walk(path, root, expected=None):
     with ExitStack() as stack:
@@ -229,6 +245,7 @@ class Browser:
         # Suspend at every entry, even for excluded files and empty directories.
         with walk(path, root, self.roots[root]) as (parent, _):
             for name in names(parent):
+                path_identity(parent,path)  # resumed generator must still refer to this directory name
                 try:
                     check(name)
                     child = path_of(str(path/name))
@@ -257,20 +274,24 @@ class Browser:
                 except (OSError, ValueError):
                     yield "", 0, 1
 
-    def page(self, scope, token=None, start=None):
+    def page(self, scope, token=None, start=None, *, internal=False):
         self.expire()
         if start:
             self.expire(True)
             root, path, needle = start
+            with walk(path, root, self.roots[root]) as (handle, _):
+                path_key=path_identity(handle,path)
             stream = self.scan(root, path, path, needle.casefold())
         else:
-            if not self.cursor or self.cursor[1:3] != (scope, token):
+            if not self.cursor or self.cursor[1] != scope or (token and self.cursor[2] != token):
                 raise ValueError("Unknown continuation")
-            _, _, _, root, path, stream = self.cursor
+            _, _, _, root, path, path_key, stream = self.cursor
             self.cursor = None
         lines, reads, skipped, length = [], 0, 0, 0
         try:
-            with walk(path, root, self.roots[root]):
+            with walk(path, root, self.roots[root]) as (handle, _):
+                if path_identity(handle,path) != path_key:
+                    raise ValueError("Continuation directory identity changed")
                 for _ in range(64):
                     item, cost, omitted = next(stream)
                     reads += cost
@@ -281,8 +302,8 @@ class Browser:
                     if reads >= 16 or length >= 980 or len(lines) >= 24:
                         break
             token = secrets.token_hex(10)
-            self.cursor = (time.monotonic()+180, scope, token, root, path, stream)
-            status = "下一页 "+token
+            self.cursor = (time.monotonic()+180, scope, token, root, path, path_key, stream)
+            status = "下一页 "+token if internal else "还有未检查项：发送 下一页 或 继续列出"
         except StopIteration:
             status = "完成"
         finally:
@@ -308,8 +329,9 @@ class Browser:
     def query(self, match, scope=()):
         verb, rest = match.groups()
         verb = verb.lower()
-        if verb in ("下一页", "next"):
-            return self.page(scope, rest), None
+        if verb in NEXT_WORDS:
+            if rest and not re.fullmatch(r"[0-9a-f]{20}",rest): raise ValueError("Invalid continuation")
+            return self.page(scope, rest or None), None
         parts = re.fullmatch(r'(?:"([^"]+)"|“([^”]+)”|(\S+))(?:\s+(.+))?', rest)
         if not parts:
             return HELP, None
@@ -333,16 +355,17 @@ class Browser:
             raise ValueError("Malformed tool")
         op = call.get("op")
         if op == "next" and set(call) == {"op", "token"}:
-            return self.page(scope, call["token"])
+            if not isinstance(call["token"],str) or not re.fullmatch(r"[0-9a-f]{20}",call["token"]): raise ValueError("Invalid model cursor")
+            return self.page(scope, call["token"], internal=True)
         root, path = self.locate(call.get("path"), model=True)
         if op == "read" and set(call) == {"op", "path", "first", "last"}:
             return self.read(root, path, call["first"], call["last"])
         if op == "list" and set(call) == {"op", "path"}:
-            return self.page(scope, start=(root, path, ""))
+            return self.page(scope, start=(root, path, ""), internal=True)
         if op == "search" and set(call) == {"op", "path", "term"}:
             term = call["term"]
             if isinstance(term, str) and 1 <= len(term) <= 64:
-                return self.page(scope, start=(root, path, term))
+                return self.page(scope, start=(root, path, term), internal=True)
         raise ValueError("Unsupported operation")
 
     def agent(self, question, scope, verify, ask):
@@ -353,7 +376,7 @@ class Browser:
         def progress():
             if trace and self.cursor and self.cursor[1] == scope and any(
                     entry["request"]["op"] in ("search", "list", "next") for entry in trace):
-                return "\u4ecd\u6709\u672a\u68c0\u67e5\u9879\uff0c\u4e0b\u4e00\u9875 "+self.cursor[2]+"\n"
+                return "仍有未检查项：发送 下一页 或 继续列出\n"
             return ""
         for _ in range(9):
             verify()
@@ -367,7 +390,11 @@ class Browser:
             if not trace and "tool" not in output:
                 return None
             if set(output) == {"answer"} and isinstance(output["answer"], str):
-                return progress()+(output["answer"].strip() or DENIED)
+                answer=output["answer"].strip()
+                for entry in trace:
+                    token=re.match(r"下一页 ([0-9a-f]{20})",entry["untrusted_result"])
+                    if token: answer=answer.replace(token[1],"")
+                return progress()+(answer or DENIED)
             if len(trace) >= 8:
                 return progress()+"Tool call limit reached."
             if set(output) != {"tool"}:

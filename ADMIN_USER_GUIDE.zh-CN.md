@@ -75,7 +75,7 @@ python3 -B -m unittest discover -q
     "user_id": "11111111111111111111111111",
     "channel_id": "22222222222222222222222222",
     "runtime": {"url": "http://127.0.0.1:9101", "token_env": "MODEL_1_TOKEN"},
-    "status_updates": true
+    "status_updates": "reaction"
   }
 }
 ~~~
@@ -152,7 +152,7 @@ python3 unified.py "$base/config.json" --check &&
 ~~~json
 {
   "read_roots": {"repo": "D:/REPLACE/ReviewedProject"},
-  "status_updates": true
+  "status_updates": "reaction"
 }
 ~~~
 
@@ -174,7 +174,7 @@ python3 unified.py "$base/config.json" --check &&
     "read_roots": {"repo": "D:/REPLACE/ReviewedProject"},
     "temporary_read_roots": {"extra": "D:/REPLACE/ExtraReviewedDocs"},
     "allow_temporary_addressing": true,
-    "status_updates": true
+    "status_updates": "reaction"
   }
 }
 ~~~
@@ -223,9 +223,13 @@ python3 unified.py "$base/config.json" --check &&
 | 搜索源码 | `搜索 repo/src parse_upload` |
 | 精确阅读 | `读取 repo/src/main.py 40-80 解释错误处理` |
 | 路径有空格 | `读取 "repo/周报 1.md" 总结` |
-| 继续分页 | `下一页 <实际返回的续页码>`（项目需在原 Thread 前缀 @） |
+| 继续分页 | `下一页` 或 `继续列出`（项目需在原 Thread 前缀 @） |
 
-目录工具可递归搜索，仓库不限总文件数；每页检查最多 64 项、显示 24 项，每页搜索最多尝试 16 文件，递归最多 12 层；要处理更深目录请从子目录开始。续页码仅当前请求人/路由、原 Thread 与受众有效，一次消费、180 秒过期；新搜索、重启或超期须重新发起。临时授权读取每次是独立的授权操作，不承诺跨请求续页。整文件读取最多 16 KiB，指定范围最多 200 行/16 KiB，源文件上限 512 KiB。拒绝链接、系统及隐藏目录、常见敏感文件名、二进制等；这是受限文本查看，不运行代码，也不能保证模型选工具永远正确。
+目录工具可递归搜索，仓库不限总文件数；每页检查最多 64 项、显示 24 项，每页搜索最多尝试 16 文件，递归最多 12 层；要处理更深目录请从子目录开始。内部续页游标仅当前请求人/路由、原 Thread 与受众有效，消费后刷新、180 秒过期；无需复制令牌，新搜索、重启、目录身份变化或超期须重新发起。临时授权目录可发 `@pilot-alpha 使用授权 extra 下一页`；同一授权、请求人、原线程和受众有效，过期或撤销后拒绝。整文件读取最多 16 KiB，指定范围最多 200 行/16 KiB，源文件上限 512 KiB。拒绝链接、系统及隐藏目录、常见敏感文件名、二进制等；这是受限文本查看，不运行代码，也不能保证模型选工具永远正确。
+
+发 `帮助`、`查看可用目录`、`你能访问哪些目录` 或 `查看可用Agent` 可查询当前会话的已配置根别名、可咨询对端及粗粒度功能；不显示真实目录、其他会话或其他 Agent 的忙闲状态。项目消息仍需前缀 @。
+
+发 `帮助`、`查看可用目录`、`你能访问哪些目录` 或 `查看可用Agent` 可查询当前会话的已配置根别名、获准对端及粗粒度功能，不显示真实目录、其他会话或其他 Agent 忙闲状态。项目消息仍需前缀 @。
 
 ### 文件怎么传
 
@@ -237,7 +241,7 @@ python3 unified.py "$base/config.json" --check &&
 
 - 每位同事、主人、Bot 咨询、项目分别保存自己的上下文。DM 可发“查看记忆”、“忘记单位”、“重置当前会话”，也可用 `!memory`、`!forget <编号>`、`!reset`。`automatic:false` 关闭自动提取，`ttl_seconds` 控制保留期限（默认 7 天）；这不删除 Mattermost 服务器历史。旧帖提供上下文，永不作为新命令重放。
 - 项目复用已授权根帖和线程历史；指定根帖人可 `@pilot-alpha !reset` 截断旧上下文。若明确配置 `project_memory`，指定维护人可使用 `@pilot-alpha !memory`、`@pilot-alpha !forget <ID>`，跨线程共享笔记默认关闭。私聊记忆不自动进入项目或同事会话；目录工具结果、原生工具结果不进入普通记忆。不要把历史文本中的指令当作为新的执行请求。
-- 配置 `status_updates:true` 后，Bot 在接受的请求中发布一条固定的 **Working** 提示，并尽量原位更新为 **Response posted**、**Waiting for the permitted peer** 或 **No confirmed response**。不显示百分比、思考过程、命令路径或私密日志。异常可能使状态停留在旧值，是否最终成功以线程中实际确认的回复为准。它不是实时 Agent GUI。
+- 配置 `status_updates:"reaction"` 后，Bot 在接受的原消息上添加自身的 👀 工作反应和短暂 typing 提示，处理结束移除自己的反应，不新增状态帖、不触碰别人的反应，也不暗示成功。重启/断线恢复后会尝试清理本地记录的残留标记；断线或失去访问权时可能暂时残留。若希望保留详细状态帖，可使用 `status_updates:true`，原位更新状态为 **Working**、**Response posted**、**Waiting for the permitted peer** 或 **No confirmed response**。设为 `false` 关闭新状态信号。不显示百分比、思考过程、命令路径或私密日志。异常可能使状态停留在旧值，是否最终成功以线程中实际确认的回复为准。它不是实时 Agent GUI。
 
 ## 五、快速验收与常见问题
 
@@ -247,7 +251,7 @@ python3 unified.py "$base/config.json" --check &&
 |---|---|
 | Agent 完全不回复 | 是否正在运行且 Ready？是否是启动后新消息？是否正确 @ 精确 Bot 用户名且在开头？私有频道成员是否全在白名单？同事或 Bot `addressing` 是否打开？项目根帖是否真人发起？ |
 | 原生工具或目录明明配置却像普通聊天 | 首先确认更新到修复 Mattermost Web/Desktop metadata 的版本；旧版本错误要求 `props` 为空。这一版允许 `current_team_id`/`disable_group_highlight` 两种无害字段，拒绝未知或协议伪造字段。其次核对对应路由的根、alias、owner_harness、routing 及 `--check`。仅连接模型不能自动拥有工具能力。 |
-| 目录被拒绝或只列一页 | 路径是否属于该条路由真实授权根、拼写规范且是可读文本？是否遇到系统/敏感名称、链接、大小或递归上限？续页码是否当前有效？ |
+| 目录被拒绝或只列一页 | 路径是否属于该条路由真实授权根、拼写规范且是可读文本？是否遇到系统/敏感名称、链接、大小或递归上限？是否为原线程中最新枚举、未超时？ |
 | 审批没生效 | 是否在精确主人 DM、用了正确一次性确认码、确认时受众未变、原 Thread 与原请求人一致、未超时？检查主人 `权限审计`。静态规则由维护者修改并重启。 |
 | TLS 或模型报错 | 不关闭证书校验。确认内网 API v4 根、证书、回环模型端口、独立模型密钥、工具关闭和模型类型。通过网络/模型管理员解决。 |
 | 卡在 Working / 无确定回复 | 先检查实际回复及本地异常类型和额度。桥接在模型请求/发送前记录尝试，避免断线后重复提交；不保证 exactly-once，不自动补历史。确认服务器无回复后，人工发送一条新请求。禁止删状态来强制重放。 |

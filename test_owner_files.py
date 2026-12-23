@@ -135,9 +135,9 @@ class OwnerFilesTests(unittest.TestCase):
             token = status.split()[1]
             with self.assertRaises(ValueError):
                 b.page("B", token)
-            page = b.page("A", token)
+            page = b.page("A", token, internal=True)
             with self.assertRaises(ValueError):
-                b.page("A", token)
+                b.page("A", token, internal=True)
         self.assertCountEqual(seen, [f"src/{i%4}/part{i}.ts" for i in range(116)])
 
     def test_range_and_injection(self):

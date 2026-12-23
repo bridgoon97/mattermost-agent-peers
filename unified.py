@@ -177,6 +177,7 @@ def worker(route, profile, bots, ready, start, stop):
         if session is not None:
             if getattr(session, "browser", None):
                 session.browser.expire(True)
+            for browser in getattr(session,"temporary",{}).values(): browser.expire(True)
             if role == "project" and session.requests:
                 session.requests.db.close()
             if role != "project" and session.queue is not None:

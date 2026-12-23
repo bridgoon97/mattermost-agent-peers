@@ -150,6 +150,7 @@ class OwnerDM:
                 )
 
     def poll(self):
+        progress.reconcile(self.receipts,self.mm)
         self.check_dm()
         self.notify(int(time.time()))
         posts = read_window(self.mm, self.channel, self.since, self.started)

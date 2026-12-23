@@ -14,6 +14,8 @@ import winfiles
 
 
 def respond(role, prompt):
+    if "SYNTHETIC-WORKING-438" in prompt:
+        time.sleep(4)
     from owner_files import PLAN
     if prompt.startswith(PLAN):
         data = json.loads(prompt[len(PLAN):])
@@ -113,7 +115,9 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
             stack.callback(server.shutdown)
             key = "MODEL_"+str(index)
             env[key] = "unified-"+role+"-"+str(index)
-            if "--status" in sys.argv:
+            if "--reaction" in sys.argv:
+                route["status_updates"] = "reaction"
+            elif "--status" in sys.argv:
                 route["status_updates"] = True
             route["runtime"] = dict(url="http://127.0.0.1:"+str(server.server_port), token_env=key)
         if native:
@@ -196,6 +200,32 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
                     harness.wait(timeout=100)
         return
     alpha = launch("alpha")
+    if "--reaction" in sys.argv:
+        from progress import WORKING_EMOJI
+        src=send(personal,"SYNTHETIC-WORKING-438")
+        api("reactions",dict(user_id=human,post_id=src["id"],emoji_name=WORKING_EMOJI),owner)
+        def actors():
+            return {r["user_id"] for r in (api("posts/"+src["id"]+"/reactions",token=owner) or []) if r["emoji_name"]==WORKING_EMOJI}
+        wait_for(lambda: ids["alpha"] in actors(),"real working reaction",30)
+        wait_for(lambda: any(p["user_id"]==ids["alpha"] and p["create_at"]>=src["create_at"] for p in posts(personal,owner).values()),"real response",30)
+        wait_for(lambda: actors()=={human},"only own working reaction removed",30)
+        assert not any((p.get("props") or {}).get("peers_status_v1") for p in posts(personal,owner).values())
+        # Test the same typing endpoint with the real bot token; a non-2xx
+        # simply means this server/version does not support a transient signal.
+        try:
+            JSONClient(base+"/api/v4",tokens["alpha"]).exchange("/users/"+ids["alpha"]+"/typing",json.dumps(dict(channel_id=personal,parent_id="")).encode())
+            print("real Mattermost typing REST accepted",flush=True)
+        except OSError as error:
+            print("typing REST unavailable on this server",getattr(error,"code",None),flush=True)
+        print("real working reaction visible during model call; only own removed, no status posts",flush=True)
+        docs=folder/"alpha"/"fixtures"/"paging";docs.mkdir(exist_ok=True)
+        for i in range(60): (docs/f"page{i:02}.py").write_text("synthetic")
+        first=ask(personal,f'list "{docs}"');second=ask(personal,"\u4e0b\u4e00\u9875")
+        import re
+        assert "\u4e0b\u4e00\u9875" in first and first!=second
+        assert not re.search(r"\b[0-9a-f]{20}\b",first+second)
+        assert "page" in first and "page" in second
+        print("real owner token-free continuation verified with client props",flush=True)
     if "--permissions" in sys.argv:
         import re
         if "--client-props" in sys.argv:
@@ -221,6 +251,11 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
                 and p["user_id"]==ids["alpha"] and p.get("root_id")==root),None),"scoped thread reply",30)
         assert "accepted" in thread_ask("@pilot-alpha use grant extra read extra/granted.txt",source["id"])
         assert any("SYNTHETIC-GRANT-438" in prompt for _,prompt in calls)
+        if "--reaction" in sys.argv:
+            calls_before=len(calls)
+            assert "No confirmed grant read" in ask(channel,"@pilot-alpha use grant extra read extra/granted.txt")
+            assert len(calls)==calls_before
+            print("real cross-thread grant denied without model inference",flush=True)
         assert "Revoked" in ask(personal,"revoke grant "+rid)
         before=len(calls)
         assert "No confirmed grant read" in thread_ask("@pilot-alpha use grant extra read extra/granted.txt",source["id"])

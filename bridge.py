@@ -23,6 +23,7 @@ from project_files import ProjectFiles
 from transport import Receipts, read_window, PollDelay, OVERLAP
 import progress
 import permissions
+import capabilities
 
 ID = re.compile(r"[a-z0-9]{26}")
 NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
@@ -374,8 +375,15 @@ class Bridge:
             raise ValueError("Expected exactly the configured private channel")
 
     def poll(self):
+        progress.reconcile(self.receipts,self.mm)
         if self.browser:
             self.browser.expire()
+        for browser in self.temporary.values():
+            browser.expire()
+            if browser.cursor:
+                rid=browser.cursor[1][-1]
+                row=self.permissions.get(rid) if rid else None
+                if not row or row["state"]!="active": browser.expire(True)
         self.check_channel()
         channel = self.policy.channel
         # No dispatch until the entire recent window is available and verified.
@@ -391,10 +399,10 @@ class Bridge:
                     print("Post skipped:", type(exc).__name__, file=sys.stderr)
             self.since = max(self.since, stamp)
 
-    def browse(self, thread, question, browser=None, grant_verify=None):
+    def browse(self, thread, question, browser=None, grant_verify=None, grant_scope=None):
         browser = browser or self.browser
         p = thread.post
-        scope = (p["user_id"], thread.root, frozenset(thread.audience))
+        scope = (p["user_id"], thread.root, frozenset(thread.audience), grant_scope)
         def verify():
             self.check_channel()
             thread.verify()
@@ -467,7 +475,9 @@ class Bridge:
         count, hops = self.db.execute(
             "SELECT COUNT(*), COALESCE(SUM(peer), 0) FROM seen WHERE root=?", (root,)
         ).fetchone()
-        paging = self.browser and not from_peer and safe(p) and re.fullmatch(r"(?:next|\u4e0b\u4e00\u9875) [0-9a-f]{20}", question)
+        grant_use=permissions.USE.fullmatch(question) if self.permissions else None
+        paging = (not from_peer and safe(p) and ((self.browser and owner_files.is_next(question))
+                or (grant_use and grant_use[1] in self.temporary and owner_files.is_next(grant_use[2]))))
         if (count >= MAX_PER_THREAD and not paging) or (from_peer and hops >= MAX_BOT_PER_THREAD):
             return
         # Claim before inference to prevent restart replay. No retry if inference or
@@ -516,14 +526,29 @@ class Bridge:
                     self.permissions.audit(p["id"],p["user_id"],root,"read","authorized")
                     # Grant source results are not reused as general thread context.
                     browser=self.temporary[alias]
-                    try:
-                        if self.browse(thread,use[2],browser,check_grant): return
-                    finally: browser.expire(True)
+                    if self.browse(thread,use[2],browser,check_grant,grant): return
                 except (ValueError,OSError,KeyError):
+                    browser=self.temporary.get(alias)
+                    if browser and browser.cursor and browser.cursor[1][:2]==(p["user_id"],root):
+                        browser.expire(True)
                     self.permissions.audit(p["id"],p["user_id"],root,"read","denied_grant")
                 thread.verify()
                 self.receipts.send(self.mm,p["id"],"reply",dict(channel_id=self.policy.channel,root_id=root,message="No confirmed grant read. Check with the owner."))
                 return
+        if not from_peer and safe(p) and capabilities.HELP.fullmatch(question):
+            thread.verify()
+            peer_names=[]
+            for uid,name in self.policy.peers.items():
+                if uid in thread.allowed:
+                    try:
+                        thread.verify_identity(uid);peer_names.append(name)
+                    except (ValueError,OSError,KeyError): pass
+            thread.verify()
+            reply=capabilities.describe(self.browser,peer_names,self.policy.files,
+                    self.temporary.keys(),self.status_enabled)
+            self.receipts.send(self.mm,p["id"],"reply",dict(channel_id=self.policy.channel,root_id=root,
+                         message=neutral(reply,1800),props={"source_result":True}))
+            return
         reset_key = "reset:"+root
         cutoff = self.db.execute("SELECT v FROM control WHERE k=?", (reset_key,)).fetchone()
         thread.reset_at = int(cutoff[0]) if cutoff else 0
