@@ -14,6 +14,8 @@ from bridge import Bridge, ID, NAME, JSONClient, checked, endpoint, make_backend
 from dialog import Dialog
 from transport import PollDelay
 import portable
+import permissions
+import owner_files
 
 
 def routes(cfg):
@@ -34,21 +36,37 @@ def routes(cfg):
     channels, people, bots = set(), set(), {}
     if project is not None:
         if set(project) - {"channel_id", "human_ids", "peers", "reference_path",
-                           "read_roots", "project_search", "project_files", "project_memory", "approval_requests", "runtime", "status_updates"}:
+                           "read_roots", "project_search", "project_files", "project_memory", "approval_requests", "runtime", "status_updates", "addressing", "temporary_read_roots", "allow_temporary_addressing"}:
             raise ValueError("Unexpected project privilege")
+        # New project with no explicit actor allowlist is owner-only. Existing explicit lists retain their meaning.
+        project=dict(project)
+        if "human_ids" not in project:
+            project["human_ids"]=[checked(ID,cfg["owner"]["user_id"])]
+            project["peers"]={}
+            project.setdefault("addressing",{project["human_ids"][0]:"all"})
         channel = checked(ID, project["channel_id"])
         channels.add(channel)
         project = dict(project, **common, state_path=str(folder/("team-"+channel+".sqlite")))
         if "approval_requests" in project:
             project["approval_requests"] = dict(project["approval_requests"],
                                                 queue_path=str(folder/("requests-"+channel+".sqlite")))
+        roots=project.get("temporary_read_roots", {})
+        dynamic_address=project.get("allow_temporary_addressing",False)
+        if type(dynamic_address) is not bool or not isinstance(roots,dict) or "address" in roots:
+            raise ValueError("Invalid temporary permissions")
+        if (roots or dynamic_address or "addressing" in project):
+            rules=permissions.addressing(project,project["human_ids"],project.get("peers",{}))
+            project["permission_store"]=dict(path=str(folder/("permissions-"+channel+".sqlite")),
+                owner=checked(ID,cfg["owner"]["user_id"]),channel=channel,bot_name=common["bot_name"],
+                humans=sorted(project["human_ids"]),peers=project.get("peers",{}),rules=rules,
+                aliases={**{a:permissions.root_digest(owner_files.Browser({a:v})) for a,v in roots.items()},**({"address":"enabled"} if dynamic_address else {})})
         result.append(("project", project, {"runtime": project.pop("runtime", {})}))
     for item in [cfg["owner"], *cfg.get("direct", [])]:
         role = "owner" if item is cfg["owner"] else item["kind"]
         if item is not cfg["owner"] and role not in ("human", "bot"):
             raise ValueError("Invalid DM role")
         allowed = {"user_id", "channel_id", "ttl_seconds", "automatic", "calls_per_hour",
-                   "search", "files", "runtime", "budget", "read_roots", "status_updates"}
+                   "search", "files", "runtime", "budget", "read_roots", "status_updates", "addressing"}
         if role == "owner":
             allowed.update({"sources", "native_tools", "owner_harness"})
         else:
@@ -73,6 +91,8 @@ def routes(cfg):
             req = project["approval_requests"]
             dm.update(project_channel_id=project["channel_id"], project_human_ids=project["human_ids"],
                       queue_path=req["queue_path"], approval_aliases=req["aliases"])
+        if role=="owner" and project and "permission_store" in project:
+            dm["permission_store"]=project["permission_store"]
         result.append((role, dm, item))
     if len(result) > 16:
         raise ValueError("Too many routes")
@@ -161,6 +181,8 @@ def worker(route, profile, bots, ready, start, stop):
                 session.requests.db.close()
             if role != "project" and session.queue is not None:
                 session.queue.close()
+            if getattr(session,"permissions",None):
+                session.permissions.db.close()
             session.db.close()
             session.lock.close()
 

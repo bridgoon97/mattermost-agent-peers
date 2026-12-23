@@ -97,7 +97,7 @@ class Receipts:
 
     def send(self, mm, event, purpose, payload):
         event = identifier(EVENT, event)
-        if purpose not in ("reply", "consult", "notice", "peer-result", "status"):
+        if purpose not in ("reply", "consult", "notice", "peer-result", "status", "permission-notice"):
             raise ValueError("Unknown delivery purpose")
         channel = identifier(ID, payload.get("channel_id"))
         root = payload.get("root_id") or ""

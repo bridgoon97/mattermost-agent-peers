@@ -102,6 +102,10 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
                                   approval_requests=dict(aliases=["notes"]),
                                   project_memory=dict(project="lab", curator_ids=[human],
                                                       ttl_seconds=3600, automatic=True))
+            if "--permissions" in sys.argv:
+                extra=path/"permission-fixtures"
+                extra.mkdir(exist_ok=True);(extra/"granted.txt").write_text("SYNTHETIC-GRANT-438")
+                cfg["project"].update(addressing={human:"all"},temporary_read_roots={"extra":str(extra)},allow_temporary_addressing=True)
         env = dict(SYSTEMROOT=os.environ["SYSTEMROOT"], BOT=tokens[role])
         for index, route in enumerate([cfg["owner"], *cfg["direct"]] + ([cfg["project"]] if "project" in cfg else [])):
             server = stack.enter_context(ThreadingHTTPServer(("127.0.0.1", 0), handler))
@@ -186,6 +190,32 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
                     harness.wait(timeout=100)
         return
     alpha = launch("alpha")
+    if "--permissions" in sys.argv:
+        import re
+        ask_text="@pilot-alpha request permission extra 15"
+        source=send(channel,ask_text)
+        before=set(posts(personal,owner))
+        preview=wait_for(lambda: next((p["message"] for p in posts(personal,owner).values()
+            if p["user_id"]==ids["alpha"] and "Permission preview" in p["message"]),None),"private grant preview",30)
+        assert "exact recipients" in preview and source["id"] in preview
+        match=re.search(r"confirm grant ([a-f0-9]{24}) ([a-f0-9]{16})",preview);assert match
+        rid,nonce=match.groups()
+        assert "Thread grant active" in ask(personal,"confirm grant "+rid+" "+nonce)
+        def thread_ask(text,root):
+            before=set(posts(channel,owner))
+            api("posts",dict(channel_id=channel,root_id=root,message=text),owner)
+            return wait_for(lambda: next((p["message"] for ident,p in posts(channel,owner).items() if ident not in before
+                and p["user_id"]==ids["alpha"] and p.get("root_id")==root),None),"scoped thread reply",30)
+        assert "accepted" in thread_ask("@pilot-alpha use grant extra read extra/granted.txt",source["id"])
+        assert any("SYNTHETIC-GRANT-438" in prompt for _,prompt in calls)
+        assert "Revoked" in ask(personal,"revoke grant "+rid)
+        before=len(calls)
+        assert "No confirmed grant read" in thread_ask("@pilot-alpha use grant extra read extra/granted.txt",source["id"])
+        assert len(calls)==before
+        audit=ask(personal,"permission audit")
+        assert rid in audit and "revoke" in audit and "SYNTHETIC-GRANT-438" not in audit
+        print("real unified owner DM preview, scoped grant read, revocation denial, and owner-only audit verified",flush=True)
+        return
     launch("bravo")
     # Real Mattermost ordered-page boundary, with inert, unmentioned synthetic posts.
     from transport import read_window

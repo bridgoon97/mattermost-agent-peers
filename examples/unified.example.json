@@ -19,6 +19,7 @@
   "direct": [
     {
       "kind": "human",
+      "addressing": false,
       "user_id": "33333333333333333333333333",
       "channel_id": "44444444444444444444444444",
       "runtime": {
@@ -28,6 +29,7 @@
     },
     {
       "kind": "bot",
+      "addressing": false,
       "username": "pilot-bravo",
       "user_id": "55555555555555555555555555",
       "channel_id": "66666666666666666666666666",
@@ -39,6 +41,9 @@
   ],
   "project": {
     "status_updates": false,
+    "addressing": {"11111111111111111111111111": "all"},
+    "allow_temporary_addressing": false,
+    "temporary_read_roots": {},
     "channel_id": "77777777777777777777777777",
     "human_ids": [
       "11111111111111111111111111",

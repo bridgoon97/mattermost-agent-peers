@@ -22,6 +22,7 @@ import owner_files
 from project_files import ProjectFiles
 from transport import Receipts, read_window, PollDelay, OVERLAP
 import progress
+import permissions
 
 ID = re.compile(r"[a-z0-9]{26}")
 NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
@@ -96,6 +97,7 @@ class Policy:
                 or len(set(self.peers.values())) != len(self.peers)):
             raise ValueError("Human IDs, peer IDs and self must be distinct; require at least one human")
         self.files = ProjectFiles(cfg["project_files"], self) if "project_files" in cfg else None
+        self.rules = permissions.addressing(cfg,self.humans,self.peers)
         self.mention = re.compile(r"^@" + re.escape(self.name) + r"[ \t]+(.*)$", re.S)
 
     def intake(self, post):
@@ -326,6 +328,14 @@ class Bridge:
             if peer.get("id") != uid or peer.get("username") != name or peer.get("is_bot") is not True:
                 raise ValueError("Invalid peer bot identity")
         self.check_channel()
+        self.permissions=permissions.Store(cfg["permission_store"],self.policy.own_id) if cfg.get("permission_store") else None
+        self.temporary={alias:owner_files.Browser({alias:path}) for alias,path in cfg.get("temporary_read_roots",{}).items()}
+        if any(not self.permissions or self.permissions.aliases.get(alias)!=permissions.root_digest(browser)
+               for alias,browser in self.temporary.items()):
+            raise ValueError("Temporary root identity changed")
+        if self.browser and any(a.is_relative_to(b) or b.is_relative_to(a) for item in self.temporary.values()
+                                for a in item.roots for b in self.browser.roots):
+            raise ValueError("Temporary root overlaps an already shared project root")
         self.requests = RequestQueue(cfg["approval_requests"]) if cfg.get("approval_requests") else None
         path = Path(cfg["state_path"]).expanduser()
         self.lock, self.db = portable.state(path)
@@ -383,12 +393,14 @@ class Bridge:
                     print("Post skipped:", type(exc).__name__, file=sys.stderr)
             self.since = max(self.since, stamp)
 
-    def browse(self, thread, question):
+    def browse(self, thread, question, browser=None, grant_verify=None):
+        browser = browser or self.browser
         p = thread.post
         scope = (p["user_id"], thread.root, frozenset(thread.audience))
         def verify():
             self.check_channel()
             thread.verify()
+            if grant_verify: grant_verify()
             if (thread.allowed != thread.audience or not safe(p) or thread.original.get("edit_at")
                     or not -OVERLAP <= time.time()*1000-p["create_at"] < 180000):
                 raise ValueError("Unverified project audience")
@@ -407,7 +419,7 @@ class Bridge:
         result = None
         if action:
             try:
-                task, content = self.browser.query(action, scope)
+                task, content = browser.query(action, scope)
             except (ValueError, OSError):
                 task, content = owner_files.DENIED, None
             if content is not None:
@@ -417,10 +429,10 @@ class Bridge:
                                          ensure_ascii=False)).get("answer")
                 if not isinstance(result, str) or not result.strip():
                     result = owner_files.DENIED
-            elif task != owner_files.HELP or not self.browser.aliases:
+            elif task != owner_files.HELP or not browser.aliases:
                 result = task
         if result is None:
-            result = self.browser.agent(question, scope, verify, ask)
+            result = browser.agent(question, scope, verify, ask)
         if result is None:
             return False
         verify()
@@ -434,11 +446,26 @@ class Bridge:
     def handle(self, p):
         decision = self.policy.intake(p)
         if not decision:
+            # Only metadata for explicit addressing attempts, not passive chat.
+            if self.permissions and p.get("channel_id")==self.policy.channel and safe(p) and self.policy.mention.fullmatch(p["message"].strip()):
+                actor=p.get("user_id"); root=p.get("root_id") or p.get("id")
+                if all(isinstance(x,str) and ID.fullmatch(x) for x in (actor,root,p.get("id"))) and actor not in self.policy.humans|self.policy.peers.keys()|{self.policy.own_id}:
+                    self.permissions.audit(p["id"],actor,root,"address","denied_ceiling")
             return
         root, question, from_peer = decision
         if self.db.execute("SELECT 1 FROM seen WHERE post=?", (p["id"],)).fetchone():
             return
-        thread = Thread(self.mm, self.policy, p)
+        try:
+            thread = Thread(self.mm, self.policy, p)
+        except (ValueError,OSError,KeyError):
+            if self.permissions: self.permissions.audit(p["id"],p["user_id"],root,"address","denied_audience")
+            raise
+        requested=permissions.ASK.fullmatch(question)
+        permitted=permissions.allowed(self.policy.rules,p["user_id"],root) or bool(self.permissions and self.permissions.has_address(self.mm,p["user_id"],root))
+        # A denied actor may submit an explicit address-only request, but never invoke a model.
+        if not permitted and not (self.permissions and requested and requested[1]=="address" and not from_peer):
+            if self.permissions: self.permissions.audit(p["id"],p["user_id"],root,"address","denied_rule")
+            return
         count, hops = self.db.execute(
             "SELECT COUNT(*), COALESCE(SUM(peer), 0) FROM seen WHERE root=?", (root,)
         ).fetchone()
@@ -457,12 +484,48 @@ class Bridge:
         def verify():
             self.check_channel()
             thread.verify()
+            if not requested and not (permissions.allowed(self.policy.rules,p["user_id"],root) or (self.permissions and self.permissions.has_address(self.mm,p["user_id"],root))):
+                raise ValueError("Address grant expired")
+        if not requested and not permissions.allowed(self.policy.rules,p["user_id"],root):
+            original_verify=thread.verify
+            def verify_address():
+                original_verify()
+                if not self.permissions.has_address(self.mm,p["user_id"],root): raise ValueError("Address grant expired")
+            thread.verify=verify_address
         verify()
         with progress.show(self.status_enabled, self.receipts, self.mm, p["id"], self.policy.channel,
                            root, verify):
             self.handle_claimed(p, root, question, from_peer, thread, hops)
 
     def handle_claimed(self, p, root, question, from_peer, thread, hops):
+        if self.permissions:
+            requested=permissions.ASK.fullmatch(question)
+            if requested:
+                ttl=int(requested[2])*60 if requested[2] else 900
+                rid=self.permissions.request(thread,requested[1],ttl)
+                thread.verify()
+                self.receipts.send(self.mm,p["id"],"reply",dict(channel_id=self.policy.channel,root_id=root,
+                    message="Permission request queued for private owner review." if rid else "Permission request denied."))
+                return
+            use=permissions.USE.fullmatch(question)
+            if use:
+                alias=use[1]
+                try:
+                    if alias not in self.temporary: raise ValueError("Unknown grant root")
+                    grant=self.permissions.usable(self.mm,thread,alias)
+                    def check_grant():
+                        if self.permissions.usable(self.mm,thread,alias)!=grant: raise ValueError("Grant changed")
+                    self.permissions.audit(p["id"],p["user_id"],root,"read","authorized")
+                    # Grant source results are not reused as general thread context.
+                    browser=self.temporary[alias]
+                    try:
+                        if self.browse(thread,use[2],browser,check_grant): return
+                    finally: browser.expire(True)
+                except (ValueError,OSError,KeyError):
+                    self.permissions.audit(p["id"],p["user_id"],root,"read","denied_grant")
+                thread.verify()
+                self.receipts.send(self.mm,p["id"],"reply",dict(channel_id=self.policy.channel,root_id=root,message="No confirmed grant read. Check with the owner."))
+                return
         reset_key = "reset:"+root
         cutoff = self.db.execute("SELECT v FROM control WHERE k=?", (reset_key,)).fetchone()
         thread.reset_at = int(cutoff[0]) if cutoff else 0
