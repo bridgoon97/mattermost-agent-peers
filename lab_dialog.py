@@ -104,6 +104,8 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
                                   approval_requests=dict(aliases=["notes"]),
                                   project_memory=dict(project="lab", curator_ids=[human],
                                                       ttl_seconds=3600, automatic=True))
+            if "--project-scope" in sys.argv:
+                cfg["project"].update(auto_follow=True,reference_catalog={"repo":"Synthetic approved reference"})
             if "--permissions" in sys.argv:
                 extra=path/"permission-fixtures"
                 extra.mkdir(exist_ok=True);(extra/"granted.txt").write_text("SYNTHETIC-GRANT-438")
@@ -115,6 +117,9 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
             stack.callback(server.shutdown)
             key = "MODEL_"+str(index)
             env[key] = "unified-"+role+"-"+str(index)
+            if "--queue" in sys.argv:
+                route["task_queue"] = True
+                route["status_updates"] = "reaction"
             if "--reaction" in sys.argv:
                 route["status_updates"] = "reaction"
             elif "--status" in sys.argv:
@@ -200,6 +205,43 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
                     harness.wait(timeout=100)
         return
     alpha = launch("alpha")
+    if "--queue" in sys.argv:
+        from progress import WORKING_EMOJI
+        from task_queue import EMOJI
+        first=send(channel,"@pilot-alpha SYNTHETIC-WORKING-438 queue root")
+        def has_reaction(p,emoji):
+            return any(r.get("user_id")==ids["alpha"] and r.get("emoji_name")==emoji for r in (api("posts/"+p["id"]+"/reactions",token=owner) or []))
+        wait_for(lambda:has_reaction(first,WORKING_EMOJI),"queue first working",30)
+        def add(text):return api("posts",dict(channel_id=channel,root_id=first["id"],message="@pilot-alpha "+text,
+                props={"current_team_id":team,"disable_group_highlight":True}),owner)
+        canceled=add("SYNTHETIC-CANCELED-438")
+        third=add("SYNTHETIC-WORKING-438 third")
+        fourth=add("SYNTHETIC-FOURTH-438")
+        add("取消任务 "+canceled["id"])
+        wait_for(lambda:has_reaction(fourth,EMOJI),"queued fourth visible",30)
+        wait_for(lambda:any(canceled["id"] in p["message"] and "Canceled queued task" in p["message"] for p in posts(channel,owner).values()),"cancel acknowledgement",30)
+        wait_for(lambda:has_reaction(third,WORKING_EMOJI),"third working after first",30)
+        wait_for(lambda:has_reaction(fourth,WORKING_EMOJI),"fourth working after third",30)
+        wait_for(lambda:not has_reaction(fourth,WORKING_EMOJI) and not has_reaction(fourth,EMOJI),"fourth settled",30)
+        assert not any('"question": "SYNTHETIC-CANCELED-438"' in prompt for _,prompt in calls)
+        assert not has_reaction(canceled,EMOJI)
+        print("real durable FIFO queued/working marker order, canceled own pending task, and no canceled inference verified",flush=True)
+        return
+    if "--project-scope" in sys.argv:
+        first=send(channel,"@pilot-alpha synthetic question")
+        def following(text,expect=True):
+            prior=set(posts(channel,owner));payload=dict(channel_id=channel,root_id=first["id"],message=text,
+                props={"current_team_id":team,"disable_group_highlight":True})
+            api("posts",payload,owner)
+            if expect: return wait_for(lambda: next((p["message"] for i,p in posts(channel,owner).items() if i not in prior and p["user_id"]==ids["alpha"] and p.get("root_id")==first["id"]),None),"project follow",30)
+            before=len(calls);time.sleep(5);assert len(calls)==before
+        wait_for(lambda: any(p["user_id"]==ids["alpha"] and p.get("root_id")==first["id"] for p in posts(channel,owner).values()),"first explicit reply",30)
+        assert "accepted" in following("natural synthetic followup")
+        following("explicitly ask @pilot-bravo",False)
+        following("ambiguous followup",False)
+        assert "repo" in ask(channel,"@pilot-alpha list-references")
+        print("real same-actor no-mention followup, other-bot suppression and scoped catalog verified with client props",flush=True)
+        return
     if "--reaction" in sys.argv:
         from progress import WORKING_EMOJI
         src=send(personal,"SYNTHETIC-WORKING-438")

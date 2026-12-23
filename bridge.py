@@ -24,6 +24,8 @@ from transport import Receipts, read_window, PollDelay, OVERLAP
 import progress
 import permissions
 import capabilities
+import project_scope
+import task_queue
 
 ID = re.compile(r"[a-z0-9]{26}")
 NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
@@ -99,6 +101,8 @@ class Policy:
             raise ValueError("Human IDs, peer IDs and self must be distinct; require at least one human")
         self.files = ProjectFiles(cfg["project_files"], self) if "project_files" in cfg else None
         self.rules = permissions.addressing(cfg,self.humans,self.peers)
+        self.auto_follow=cfg.get("auto_follow",False)
+        if type(self.auto_follow) is not bool: raise ValueError("auto_follow must be boolean")
         self.mention = re.compile(r"^@" + re.escape(self.name) + r"[ \t]+(.*)$", re.S)
 
     def intake(self, post):
@@ -312,8 +316,9 @@ class Bridge:
             raise ValueError("Native tools forbidden for projects")
         self.browser = owner_files.Browser(cfg["read_roots"]) if "read_roots" in cfg else None
         self.search = ProjectSearch(cfg["project_search"]) if "project_search" in cfg else None
+        self.catalog=project_scope.catalog(cfg.get("reference_catalog",{}),self.browser)
         self.mm, self.backend = mm, backend
-        self.status_enabled = progress.enabled(cfg.get("status_updates", False))
+        self.status_enabled = progress.enabled(cfg.get("status_updates", "reaction" if cfg.get("task_queue") else False))
         self.started_at = int(time.time() * 1000)
         self.since = self.started_at
         self.policy = Policy(cfg, mm.call("/users/me"))
@@ -352,6 +357,8 @@ class Bridge:
         self.db.execute("INSERT OR IGNORE INTO control VALUES('scope', ?)", (scope,))
         self.db.commit()
         self.receipts = Receipts(self.db, self.policy.own_id)
+        project_scope.init(self.db)
+        self.tasks=task_queue.Tasks(self.db,self.receipts,self.mm,cfg.get("task_queue",False))
         self.memory = Memory(self.db, cfg["project_memory"], self.policy) if "project_memory" in cfg else None
         if not self.memory:
             self.db.execute("DROP TABLE IF EXISTS project_notes")
@@ -393,11 +400,35 @@ class Bridge:
             stamp = post.get("create_at", 0)
             if stamp >= self.started_at:
                 try:
-                    self.handle(post)
+                    if self.tasks.enabled: self.tasks.receive(post,self.queue_candidate,self.queue_notice,self.queue_seen)
+                    else: self.handle(post)
                 except (HTTPError, OSError, ValueError, KeyError, sqlite3.Error,
                         subprocess.TimeoutExpired) as exc:
                     print("Post skipped:", type(exc).__name__, file=sys.stderr)
             self.since = max(self.since, stamp)
+        try:self.tasks.run_next(self.queue_candidate,self.handle)
+        except (ValueError,OSError,KeyError,sqlite3.Error,subprocess.TimeoutExpired): pass
+
+    def queue_seen(self,event):
+        return bool(self.db.execute("SELECT 1 FROM seen WHERE post=?",(event,)).fetchone())
+
+    def queue_candidate(self,p):
+        d=self.policy.intake(p)
+        follow=False
+        if not d and project_scope.eligible(self.policy,p,self.started_at) and not (permissions.ASK.fullmatch(p["message"].strip()) or permissions.USE.fullmatch(p["message"].strip())):
+            follow=True;d=(p["root_id"],p["message"].strip(),False)
+        if not d:return None
+        root,text,peer=d;thread=Thread(self.mm,self.policy,p);thread.verify()
+        if follow:project_scope.verify(self.db,thread)
+        requested=permissions.ASK.fullmatch(text)
+        if not permissions.allowed(self.policy.rules,p["user_id"],root) and not (self.permissions and (self.permissions.has_address(self.mm,p["user_id"],root) or requested and requested[1]=="address" and not peer)):
+            return None
+        return p["user_id"],root,project_scope.audience(thread),text,not peer
+
+    def queue_notice(self,p,answer):
+        proof=self.queue_candidate(p)
+        if not proof:return
+        self.receipts.send(self.mm,p["id"],"queue-control",dict(channel_id=self.policy.channel,root_id=proof[1],message=neutral(answer,1800)))
 
     def browse(self, thread, question, browser=None, grant_verify=None, grant_scope=None):
         browser = browser or self.browser
@@ -451,6 +482,11 @@ class Bridge:
 
     def handle(self, p):
         decision = self.policy.intake(p)
+        follow=False
+        if not decision and project_scope.eligible(self.policy,p,self.started_at) and not (permissions.ASK.fullmatch(p["message"].strip()) or permissions.USE.fullmatch(p["message"].strip())):
+            if self.db.execute("SELECT 1 FROM follow_bindings WHERE actor=? AND root=?",(p["user_id"],p["root_id"])).fetchone():
+                follow=True
+                decision=(p["root_id"],p["message"].strip(),False)
         if not decision:
             # Only metadata for explicit addressing attempts, not passive chat.
             if self.permissions and p.get("channel_id")==self.policy.channel and safe(p) and self.policy.mention.fullmatch(p["message"].strip()):
@@ -466,6 +502,15 @@ class Bridge:
         except (ValueError,OSError,KeyError):
             if self.permissions: self.permissions.audit(p["id"],p["user_id"],root,"address","denied_audience")
             raise
+        if follow:
+            try: project_scope.verify(self.db,thread)
+            except (ValueError,OSError,KeyError): return
+            prior_verify=thread.verify
+            def verify_follow():
+                prior_verify()
+                # Avoid recursion: verifier checks through a fresh thread view.
+                project_scope.verify(self.db,Thread(self.mm,self.policy,p))
+            thread.verify=verify_follow
         requested=permissions.ASK.fullmatch(question)
         permitted=permissions.allowed(self.policy.rules,p["user_id"],root) or bool(self.permissions and self.permissions.has_address(self.mm,p["user_id"],root))
         # A denied actor may submit an explicit address-only request, but never invoke a model.
@@ -504,6 +549,9 @@ class Bridge:
         with progress.show(self.status_enabled, self.receipts, self.mm, p["id"], self.policy.channel,
                            root, verify):
             self.handle_claimed(p, root, question, from_peer, thread, hops)
+        if self.policy.auto_follow and not follow and not from_peer and not requested and not grant_use and not question.startswith("!") and self.receipts.db.execute(
+                "SELECT posted_id FROM delivery_receipts WHERE event=? AND purpose='reply' AND posted_id IS NOT NULL",(p["id"],)).fetchone():
+            project_scope.record(self.db,thread)
 
     def handle_claimed(self, p, root, question, from_peer, thread, hops):
         if self.permissions:
@@ -535,6 +583,11 @@ class Bridge:
                 thread.verify()
                 self.receipts.send(self.mm,p["id"],"reply",dict(channel_id=self.policy.channel,root_id=root,message="No confirmed grant read. Check with the owner."))
                 return
+        if not from_peer and safe(p) and project_scope.CATALOG.fullmatch(question):
+            thread.verify()
+            listing="Shared project references:\n"+"\n".join(a+" - "+d for a,d in sorted(self.catalog.items())) if self.catalog else "No shared reference catalog configured."
+            self.receipts.send(self.mm,p["id"],"reply",dict(channel_id=self.policy.channel,root_id=root,message=neutral(listing,1800),props={"source_result":True}))
+            return
         if not from_peer and safe(p) and capabilities.HELP.fullmatch(question):
             thread.verify()
             peer_names=[]
@@ -613,6 +666,8 @@ class Bridge:
             if self.search:
                 self.check_channel()
                 evidence = {"public": self.ref, "shared_excerpts": self.search.search(question)}
+            if self.catalog:
+                evidence={"reference_catalog":self.catalog,"evidence":evidence}
             if p.get("file_ids"):
                 self.check_channel()
                 history["untrusted_attachments"] = files.receive(thread)

@@ -17,6 +17,7 @@ from bridge import (ID, NAME, JSONClient, make_backend, checked, endpoint, neutr
 from documents import Sources
 from transport import Receipts, read_window, same_post, PollDelay
 import progress
+import task_queue
 from thread_context import client_post
 QUESTION_LIMIT = 900
 DEFAULT_QUESTION = "Summarize the approved source with references and identify uncertainties."
@@ -30,7 +31,7 @@ Give concise plain text with evidence where possible.
 class OwnerDM:
     def __init__(self, cfg, mm, backend, verifier=None):
         self.cfg, self.mm, self.backend = cfg, mm, backend
-        self.status_enabled = progress.enabled(cfg.get("status_updates", False))
+        self.status_enabled = progress.enabled(cfg.get("status_updates", "reaction" if cfg.get("task_queue") else False))
         me = mm.call("/users/me")
         self.bot = checked(ID, me["id"])
         self.owner = checked(ID, cfg["owner_user_id"])
@@ -70,6 +71,7 @@ class OwnerDM:
         self.db.execute("INSERT OR IGNORE INTO scope VALUES (?)", (identity,))
         self.db.commit()
         self.receipts = Receipts(self.db, self.bot)
+        self.tasks=task_queue.Tasks(self.db,self.receipts,self.mm,cfg.get("task_queue",False))
 
     def check_dm(self):
         profile = self.mm.call("/users/" + self.owner)
@@ -158,10 +160,24 @@ class OwnerDM:
             stamp = post.get("create_at", 0)
             if stamp >= self.started:
                 try:
-                    self.handle(post)
+                    if self.tasks.enabled:self.tasks.receive(post,self.queue_candidate,self.queue_notice,self.queue_seen)
+                    else:self.handle(post)
                 except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
                     print("Private turn failed:", type(exc).__name__, file=sys.stderr)
             self.since = max(self.since, stamp)
+        try:self.tasks.run_next(self.queue_candidate,self.handle)
+        except (OSError,ValueError,KeyError,sqlite3.Error,subprocess.TimeoutExpired):pass
+
+    def queue_seen(self,event):
+        return bool(self.db.execute("SELECT 1 FROM seen WHERE post=?",(event,)).fetchone())
+
+    def queue_candidate(self,p):
+        if p.get("channel_id")!=self.channel or p.get("user_id")!=self.owner or p.get("root_id") or not client_post(p):return None
+        self.check_dm();same_post(self.mm,p)
+        return self.owner,"",self.bot+":"+self.owner,p["message"].strip(),True
+
+    def queue_notice(self,p,answer):
+        if self.queue_candidate(p):self.receipts.send(self.mm,p["id"],"queue-control",dict(channel_id=self.channel,message=neutral(answer,1800)))
 
     def handle(self, post):
         if (post.get("channel_id") != self.channel or post.get("user_id") != self.owner

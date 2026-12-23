@@ -50,6 +50,9 @@ class TestMattermost:
                 return channel_page(self.posts, CHANNEL, path)
             if path.startswith("/channels/" + CHANNEL + "/members?"):
                 return [dict(channel_id=CHANNEL, user_id=i) for i in self.members]
+            if path.endswith("/thread"):
+                root=path.split("/")[2]
+                return {"posts":{i:p for i,p in self.posts.items() if i==root or p.get("root_id")==root}}
             if "/thread?" in path:
                 root = path.split("/")[2]
                 from urllib.parse import parse_qs

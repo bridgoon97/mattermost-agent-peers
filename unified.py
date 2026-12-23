@@ -36,7 +36,7 @@ def routes(cfg):
     channels, people, bots = set(), set(), {}
     if project is not None:
         if set(project) - {"channel_id", "human_ids", "peers", "reference_path",
-                           "read_roots", "project_search", "project_files", "project_memory", "approval_requests", "runtime", "status_updates", "addressing", "temporary_read_roots", "allow_temporary_addressing"}:
+                           "read_roots", "project_search", "project_files", "project_memory", "approval_requests", "runtime", "status_updates", "addressing", "temporary_read_roots", "allow_temporary_addressing", "auto_follow", "reference_catalog", "task_queue"}:
             raise ValueError("Unexpected project privilege")
         # New project with no explicit actor allowlist is owner-only. Existing explicit lists retain their meaning.
         project=dict(project)
@@ -66,7 +66,7 @@ def routes(cfg):
         if item is not cfg["owner"] and role not in ("human", "bot"):
             raise ValueError("Invalid DM role")
         allowed = {"user_id", "channel_id", "ttl_seconds", "automatic", "calls_per_hour",
-                   "search", "files", "runtime", "budget", "read_roots", "status_updates", "addressing"}
+                   "search", "files", "runtime", "budget", "read_roots", "status_updates", "addressing", "task_queue"}
         if role == "owner":
             allowed.update({"sources", "native_tools", "owner_harness"})
         else:
