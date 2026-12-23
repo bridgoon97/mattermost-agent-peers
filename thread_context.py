@@ -9,9 +9,35 @@ IDENT = re.compile("[a-z0-9]{26}")
 PAGE = 100
 
 
+def client_props(post, protocol=()):
+    """Allow inert, typed Mattermost client metadata only. Never use it for identity.
+
+    Protocol keys are opt-in *only* at the already verified Bot route; the
+    caller must independently validate their value and provenance.
+    """
+    props = post.get("props")
+    if props is None:
+        props = {}
+    if not isinstance(props, dict) or set(props) - {"current_team_id", "disable_group_highlight", *protocol}:
+        return False
+    if "current_team_id" in props and (not isinstance(props["current_team_id"], str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{0,64}", props["current_team_id"])):
+        return False
+    if "disable_group_highlight" in props and type(props["disable_group_highlight"]) is not bool:
+        return False
+    return True
+
+
+def client_post(post):
+    """An ordinary unedited text post; permitted metadata cannot grant access."""
+    return client_props(post) and safe(post)
+
+
 def safe(post):
-    props = post.get("props") or {}
-    return (not post.get("type") and not post.get("delete_at") and not post.get("edit_at")
+    props = post.get("props")
+    if props is None:
+        props = {}
+    return (isinstance(props, dict) and not post.get("type") and not post.get("delete_at") and not post.get("edit_at")
             and not props.get("from_webhook") and not props.get("attachments")
             and not props.get("peers_status_v1")
             and not post.get("file_ids") and not (post.get("metadata") or {}).get("files")
@@ -52,7 +78,7 @@ class Thread:
                 and row.get("channel_id") == self.policy.channel
                 and row.get("user_id") in self.allowed & self.policy.humans
                 and not row.get("type") and not row.get("delete_at")
-                and not (row.get("props") or {}).get("from_webhook"))
+                and client_props(row))
 
     def verify_identity(self, actor):
         if actor not in self.allowed:

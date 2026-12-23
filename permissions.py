@@ -11,7 +11,7 @@ from uuid import uuid4
 
 import portable
 from approval import ALIAS, REQUEST_ID
-from thread_context import members, safe, Thread
+from thread_context import members, safe, Thread, client_post
 from transport import ID, identifier, same_post
 
 ASK = re.compile(r"(?:request permission|request read access|\u7533\u8bf7\u6743\u9650|\u7533\u8bf7\u8bfb\u53d6)\s+([a-z][a-z0-9_-]{0,30})(?:\s+(\d{1,3})\s*(?:minutes?|\u5206\u949f)?)?", re.I)
@@ -120,7 +120,7 @@ class Store:
         policy=SimpleNamespace(channel=self.channel,own_id=self.bot,name=self.cfg['bot_name'],
                                humans=set(self.cfg['humans']),peers=self.cfg['peers'])
         source=mm.call('/posts/'+row['source'])
-        if not safe(source) or source.get('user_id')!=row['actor'] or row['actor'] not in policy.humans or (row['alias']!='address' and not allowed(self.cfg['rules'],row['actor'],row['root']) and not self.has_address(mm,row['actor'],row['root'])):
+        if not client_post(source) or source.get('user_id')!=row['actor'] or row['actor'] not in policy.humans or (row['alias']!='address' and not allowed(self.cfg['rules'],row['actor'],row['root']) and not self.has_address(mm,row['actor'],row['root'])):
             raise ValueError('Grant requester or source changed')
         thread=Thread(mm,policy,source)
         thread.verify()
@@ -135,7 +135,7 @@ class Store:
 
     def request(self,thread,alias,ttl):
         self.tidy(); now=int(time.time()); p=thread.post
-        if (p['user_id'] not in thread.policy.humans or not safe(p) or alias not in self.aliases
+        if (p['user_id'] not in thread.policy.humans or not client_post(p) or alias not in self.aliases
                 or len(thread.audience)>12 or not 60<=ttl<=3600 or (alias!='address' and not allowed(self.cfg['rules'],p['user_id'],thread.root) and not self.has_address(thread.mm,p['user_id'],thread.root))
                 or self.db.execute("SELECT count(*) FROM permissions WHERE state='pending'").fetchone()[0]>=12 or self.db.execute("SELECT count(*) FROM permissions WHERE state IN ('pending','active')").fetchone()[0]>=64):
             self.audit(p['id'],p['user_id'],thread.root,'request','denied_bounds'); return None

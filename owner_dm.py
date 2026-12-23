@@ -17,6 +17,7 @@ from bridge import (ID, NAME, JSONClient, make_backend, checked, endpoint, neutr
 from documents import Sources
 from transport import Receipts, read_window, same_post, PollDelay
 import progress
+from thread_context import client_post
 QUESTION_LIMIT = 900
 DEFAULT_QUESTION = "Summarize the approved source with references and identify uncertainties."
 RULES = """You are a private, read-only project assistant. Answer the owner's question using only the
@@ -164,11 +165,7 @@ class OwnerDM:
     def handle(self, post):
         if (post.get("channel_id") != self.channel or post.get("user_id") != self.owner
                 or post.get("type", "") or post.get("delete_at", 0) or post.get("edit_at")
-                or post.get("root_id") or post.get("file_ids")
-                or (post.get("metadata") or {}).get("files")
-                or (post.get("props") or {}).get("peers_status_v1")
-                or (post.get("props") or {}).get("from_webhook")
-                or (post.get("props") or {}).get("attachments")):
+                or post.get("root_id") or not client_post(post)):
             return
         text = post.get("message")
         if not isinstance(text, str) or len(text) > QUESTION_LIMIT + 48:

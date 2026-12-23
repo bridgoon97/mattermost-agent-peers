@@ -140,7 +140,13 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
         return api("channels/"+ch+"/posts?per_page=60", token=token)["posts"]
 
     def send(ch, text, token=owner, files=None):
-        return api("posts", dict(channel_id=ch, message=text, file_ids=files or []), token)
+        payload=dict(channel_id=ch, message=text, file_ids=files or [])
+        if "--client-props" in sys.argv:
+            payload["props"]={"current_team_id":team,"disable_group_highlight":True}
+        row=api("posts",payload,token)
+        if "--client-props" in sys.argv:
+            assert all(row["props"].get(k)==v for k,v in payload["props"].items())
+        return row
 
     def ask(ch, text, token=owner, files=None):
         before = set(posts(ch, token))
@@ -192,6 +198,10 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
     alpha = launch("alpha")
     if "--permissions" in sys.argv:
         import re
+        if "--client-props" in sys.argv:
+            docs=folder/"alpha"/"fixtures"
+            assert "one.txt" in ask(personal,f'list "{docs}"')
+            print("real owner directory list with web/desktop client metadata verified",flush=True)
         ask_text="@pilot-alpha request permission extra 15"
         source=send(channel,ask_text)
         before=set(posts(personal,owner))
@@ -203,7 +213,10 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
         assert "Thread grant active" in ask(personal,"confirm grant "+rid+" "+nonce)
         def thread_ask(text,root):
             before=set(posts(channel,owner))
-            api("posts",dict(channel_id=channel,root_id=root,message=text),owner)
+            payload=dict(channel_id=channel,root_id=root,message=text)
+            if "--client-props" in sys.argv: payload["props"]={"current_team_id":team,"disable_group_highlight":True}
+            row=api("posts",payload,owner)
+            if "--client-props" in sys.argv: assert row["props"].get("current_team_id")==team
             return wait_for(lambda: next((p["message"] for ident,p in posts(channel,owner).items() if ident not in before
                 and p["user_id"]==ids["alpha"] and p.get("root_id")==root),None),"scoped thread reply",30)
         assert "accepted" in thread_ask("@pilot-alpha use grant extra read extra/granted.txt",source["id"])

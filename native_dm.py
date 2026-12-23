@@ -12,6 +12,7 @@ import time
 from bridge import ID, JSONClient, checked, endpoint, neutral
 from owner_dm import OwnerDM, QUESTION_LIMIT
 from transport import same_post, PollDelay
+from thread_context import client_post
 import portable
 
 
@@ -34,8 +35,7 @@ class NativeDM(OwnerDM):
     def handle(self, post):
         if (post.get("channel_id") != self.channel or post.get("user_id") != self.owner
                 or post.get("type") or post.get("root_id") or post.get("delete_at")
-                or post.get("edit_at") or post.get("file_ids") or post.get("props")
-                or (post.get("metadata") or {}).get("files")):
+                or not client_post(post)):
             return
         text = post.get("message")
         if not isinstance(text, str):

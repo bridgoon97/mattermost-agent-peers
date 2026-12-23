@@ -17,7 +17,7 @@ from owner_dm import OwnerDM
 from project_files import ProjectFiles
 import owner_files
 from recall import Recall, digest, management
-from thread_context import safe
+from thread_context import safe, client_props, client_post
 from transport import same_post, OVERLAP
 import progress
 import permissions
@@ -229,10 +229,11 @@ class Dialog(OwnerDM):
             except (ValueError, HTTPError):
                 continue
             source = rows.get(root, {})
-            if (not safe(source) or source.get("user_id") != self.bot
+            if (not safe(source) or not client_props(source, ("dialog_step",))
+                    or (source.get("props") or {}).get("dialog_step") != 0 or source.get("user_id") != self.bot
                     or source.get("channel_id") != peer["channel_id"]):
                 continue
-            final = next((p for p in rows.values() if safe(p) and p.get("root_id") == root
+            final = next((p for p in rows.values() if safe(p) and client_props(p, ("dialog_done",)) and p.get("root_id") == root
                           and p.get("channel_id") == peer["channel_id"] and p.get("user_id") == peer["user_id"]
                           and (p.get("props") or {}).get("dialog_done") is True), None)
             if final:
@@ -272,7 +273,7 @@ class Dialog(OwnerDM):
             return
         root = checked(ID, row.get("root_id") or row["id"])
         seed = self.mm.call("/posts/"+root)
-        if (not safe(seed) or seed.get("id") != root or seed.get("root_id")
+        if (not safe(seed) or not client_props(seed, ("dialog_step",)) or seed.get("id") != root or seed.get("root_id")
                 or seed.get("channel_id") != self.channel or (seed.get("props") or {}).get("dialog_step") != 0
                 or seed.get("user_id") != (self.bot if step == 1 else self.owner)
                 or not -OVERLAP <= time.time()*1000-seed["create_at"] < 180000
@@ -354,8 +355,7 @@ class Dialog(OwnerDM):
         props = post.get("props") or {}
         if (post.get("user_id") != self.owner or post.get("channel_id") != self.channel
                 or post.get("type") or post.get("delete_at") or post.get("edit_at")
-                or not isinstance(props, dict) or props.get("attachments") or props.get("from_webhook")
-                or props.get("peers_status_v1")
+                or not client_props(post, ("dialog_step",) if self.peer else ())
                 or (post.get("root_id") and not self.peer)):
             return
         text = post.get("message")
@@ -389,7 +389,8 @@ class Dialog(OwnerDM):
             self.handle_dialog_claim(post, text, attached, chain, props)
 
     def handle_dialog_claim(self, post, text, attached, chain, props):
-        if self.role=="owner" and self.permissions and not attached and not props:
+        plain = client_post(post)
+        if self.role=="owner" and self.permissions and plain:
             command=permissions.OWNER.fullmatch(text)
             page=permissions.PAGE.fullmatch(text)
             if command or page:
@@ -418,13 +419,13 @@ class Dialog(OwnerDM):
                     return self.deliver("Consult forwarding disabled for native owner sessions.")
                 if match:
                     return self.consult(*match.groups())
-                if self.harness and not props:
+                if self.harness and plain:
                     if text.startswith("!tools "):
                         return self.run_native(text[7:].strip())
                     if self.natural and not text.startswith("!") and not (
                             self.browser and owner_files.ACTION.fullmatch(text)):
                         return self.run_native(text)
-                if self.native and text.startswith("!tools ") and not props:
+                if self.native and text.startswith("!tools ") and plain:
                     self.charge(text, len(text.encode()))
                     return self.deliver(offline(self.native, text[7:]))
         turn = SimpleNamespace(mm=self.mm, policy=self.policy, post=post,
@@ -435,7 +436,7 @@ class Dialog(OwnerDM):
                 file_id = self.files.send(turn, share[1])
                 self.deliver("Approved output", file_ids=[file_id])
             return
-        if (self.browser and not attached and (not props or chain)
+        if (self.browser and not attached and (plain or chain)
                 and self.browse(text, post, chain)):
             return
         context = self.recall.context(self, chain[0] if chain else None) if not attached else {}

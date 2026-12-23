@@ -17,7 +17,7 @@ from uuid import uuid4
 
 from approval import ALIAS, RequestQueue
 from documents import ProjectSearch
-from thread_context import Thread, Memory, safe
+from thread_context import Thread, Memory, safe, client_props
 import owner_files
 from project_files import ProjectFiles
 from transport import Receipts, read_window, PollDelay, OVERLAP
@@ -107,9 +107,7 @@ class Policy:
                 or post.get("type", "") or post.get("delete_at", 0) or post.get("edit_at")
                 or ((post.get("file_ids") or (post.get("metadata") or {}).get("files"))
                     and not (self.files and self.files.download and post.get("file_ids")))
-                or post.get("props", {}).get("peers_status_v1")
-                or post.get("props", {}).get("from_webhook")
-                or post.get("props", {}).get("attachments")):
+                or not client_props(post, ("peer_qa_v1",) if author in self.peers else ())):
             return None
         message = post.get("message")
         matched = self.mention.fullmatch(message.strip()) if isinstance(message, str) else None
@@ -119,7 +117,7 @@ class Policy:
         checked(ID, post["id"])
         checked(ID, root)
         if author in self.peers and (not post.get("root_id") or
-                                    post.get("props", {}).get("peer_qa_v1") is not True):
+                                    (post.get("props") or {}).get("peer_qa_v1") is not True):
             return None  # peer relays belong to an existing, human-started thread
         return root, matched[1].strip(), author in self.peers
 
