@@ -109,6 +109,8 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
             stack.callback(server.shutdown)
             key = "MODEL_"+str(index)
             env[key] = "unified-"+role+"-"+str(index)
+            if "--status" in sys.argv:
+                route["status_updates"] = True
             route["runtime"] = dict(url="http://127.0.0.1:"+str(server.server_port), token_env=key)
         if native:
             kind, port, env["WORKER_KEY"] = native
@@ -140,7 +142,8 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
         before = set(posts(ch, token))
         send(ch, text, token, files)
         return wait_for(lambda: next((p["message"] for i, p in posts(ch, token).items()
-                                      if i not in before and p["user_id"] == ids["alpha"]), None), text)
+                                      if i not in before and p["user_id"] == ids["alpha"]
+                                      and not (p.get("props") or {}).get("peers_status_v1")), None), text)
 
     if "--native" in sys.argv:
         import secrets
@@ -186,8 +189,10 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
     launch("bravo")
     # Real Mattermost ordered-page boundary, with inert, unmentioned synthetic posts.
     from transport import read_window
-    cutoff = int(time.time()*1000)
-    burst = {send(channel, "synthetic paged background note " + str(i))["id"] for i in range(65)}
+    # Use the actual server timestamp: WSL guest and Windows clocks can differ.
+    sent = [send(channel, "synthetic paged background note " + str(i)) for i in range(65)]
+    cutoff = min(p["create_at"] for p in sent)
+    burst = {p["id"] for p in sent}
     rows = read_window(JSONClient(base+"/api/v4", tokens["alpha"]), channel, cutoff, cutoff)
     assert burst <= {p["id"] for p in rows}
     print("real 65-post bounded cursor window verified; unmentioned notes remain inert", flush=True)
@@ -199,6 +204,13 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
     assert "no-unit" in ask(other, "review-preference", other_token)
     assert "accepted" in ask(channel, "@pilot-alpha window = PROJECT-20")
     assert "accepted" in ask(channel, "@pilot-alpha another question")
+    if "--status" in sys.argv:
+        from progress import CAPTIONS
+        for ch, token in [(personal, owner),(channel,owner)]:
+            wait_for(lambda: any((p.get("props") or {}).get("peers_status_v1") is True and
+                                 p["message"] == CAPTIONS["complete"] and p.get("edit_at")
+                                 for p in posts(ch,token).values()), "verified status edit", 20)
+        print("real Mattermost REST status edits verified in owner and project routes", flush=True)
     assert "PROJECT-20" in calls[-1][1]
     assert "UNIT-MM" not in calls[-1][1]
     docs = folder/"alpha"/"fixtures"
@@ -249,7 +261,7 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
         raise
     time.sleep(4)
     turns = posts(peer, tokens["alpha"])
-    assert len(turns) == 4
+    assert len([p for p in turns.values() if not (p.get("props") or {}).get("peers_status_v1")]) == 4
     ask(personal, "!consult @pilot-bravo read peer/peer.py")
     wait_for(lambda: any("summary-PEER438" in p["message"] for p in posts(personal, owner).values()),
              "bounded direct bot source response", 45)

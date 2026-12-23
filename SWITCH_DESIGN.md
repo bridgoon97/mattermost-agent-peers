@@ -76,3 +76,13 @@ model/agent provider or other programs on the same host. Use an approved
 intranet Mattermost HTTPS endpoint (or numeric loopback in labs), independent
 restricted runtimes and company-approved outbound filtering; keep internal
 model access and credentials local. No data is sent to Switch by this bridge.
+
+## Optional lifecycle visibility
+
+The Switch-style working indicator motivated an independently implemented
+Mattermost-only status post. No UI or streaming implementation was copied.
+See the [Mattermost posts API](https://github.com/mattermost/mattermost/blob/master/api/v4/source/posts.yaml)
+for the `PUT /posts/{post_id}/patch` operation, and [UNIFIED.md](UNIFIED.md#optional-visible-request-status)
+for configuration, state meanings, and failure limitations. Status is based on
+local observed lifecycle and verified server receipts; it never relays model
+reasoning, traces, percentages, paths or prompts.

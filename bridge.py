@@ -21,6 +21,7 @@ from thread_context import Thread, Memory, safe
 import owner_files
 from project_files import ProjectFiles
 from transport import Receipts, read_window, PollDelay, OVERLAP
+import progress
 
 ID = re.compile(r"[a-z0-9]{26}")
 NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
@@ -55,12 +56,14 @@ class JSONClient:
         self.timeout = timeout
         self.opener = build_opener(ProxyHandler({}), RejectRedirect)
 
-    def call(self, path, body=None):
+    def call(self, path, body=None, *, method=None):
         data = None if body is None else json.dumps(body).encode()
-        return json.loads(self.exchange(path, data))
+        if method is None:
+            return json.loads(self.exchange(path, data))
+        return json.loads(self.exchange(path, data, method=method))
 
-    def exchange(self, path, data=None, content_type="application/json", limit=MAX_API_BYTES):
-        req = Request(self.base + path, data=data, headers={
+    def exchange(self, path, data=None, content_type="application/json", limit=MAX_API_BYTES, *, method=None):
+        req = Request(self.base + path, data=data, method=method, headers={
             "Authorization": "Bearer " + self.token,
             "Content-Type": content_type,
             "Accept": "*/*",
@@ -102,6 +105,7 @@ class Policy:
                 or post.get("type", "") or post.get("delete_at", 0) or post.get("edit_at")
                 or ((post.get("file_ids") or (post.get("metadata") or {}).get("files"))
                     and not (self.files and self.files.download and post.get("file_ids")))
+                or post.get("props", {}).get("peers_status_v1")
                 or post.get("props", {}).get("from_webhook")
                 or post.get("props", {}).get("attachments")):
             return None
@@ -308,6 +312,7 @@ class Bridge:
         self.browser = owner_files.Browser(cfg["read_roots"]) if "read_roots" in cfg else None
         self.search = ProjectSearch(cfg["project_search"]) if "project_search" in cfg else None
         self.mm, self.backend = mm, backend
+        self.status_enabled = progress.enabled(cfg.get("status_updates", False))
         self.started_at = int(time.time() * 1000)
         self.since = self.started_at
         self.policy = Policy(cfg, mm.call("/users/me"))
@@ -449,7 +454,15 @@ class Bridge:
         self.db.commit()
         if not claimed:
             return
-        thread.verify()
+        def verify():
+            self.check_channel()
+            thread.verify()
+        verify()
+        with progress.show(self.status_enabled, self.receipts, self.mm, p["id"], self.policy.channel,
+                           root, verify):
+            self.handle_claimed(p, root, question, from_peer, thread, hops)
+
+    def handle_claimed(self, p, root, question, from_peer, thread, hops):
         reset_key = "reset:"+root
         cutoff = self.db.execute("SELECT v FROM control WHERE k=?", (reset_key,)).fetchone()
         thread.reset_at = int(cutoff[0]) if cutoff else 0

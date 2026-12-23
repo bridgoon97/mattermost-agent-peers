@@ -80,3 +80,9 @@ DM 的 calls_per_hour 默认人类 60、Bot 12。可加 budget，例如 {"bytes_
 | Windows 统一入口到真实 WSL Mattermost | 检查、重启、并发私聊和项目、主人审批、DM 附件、Bot 私聊澄清和停止 |
 | 原入口到真实隔离服务 | 项目附件、断网恢复、去重和停止 |
 | 未验收 | 两台机器间 LAN/TLS、真实 Pi/Hermes 模型与工具、生产部署和真实费用限制 |
+
+### Optional visible request status
+
+Set `"status_updates": true` on the `owner`, a `direct` route, or `project` in the unified configuration. Default is false; no new daemon, plugin, external endpoint or telemetry is introduced. The bridge creates one fixed, neutral **Working** message for each accepted request, in the same project thread (or private direct conversation). Only confirmed response delivery changes it to **Response posted**. Direct owner consultations may instead show **Waiting for the permitted peer**, then complete or expire. Failures use **No confirmed response**. There is no fabricated percent, model trace, prompt, command, file path, or private content. Status posts never enter model history, memory, or peer intake. They are normal Mattermost posts, so standard Mattermost notification and retention policies still apply.
+
+The status post is edited in place via Mattermost `PUT /api/v4/posts/{post_id}/patch`, at most twice. Each edit verifies the request route, membership and exact recorded status post. If delivery or an edit cannot be confirmed, membership changes, or the process stops, the existing status may remain stale. It is not retried automatically or treated as proof of success. Check the actual response in the conversation. This is coarse bridge lifecycle visibility, not live streaming of a harness's reasoning or tools.

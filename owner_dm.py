@@ -16,6 +16,7 @@ from bridge import (ID, NAME, JSONClient, make_backend, checked, endpoint, neutr
 
 from documents import Sources
 from transport import Receipts, read_window, same_post, PollDelay
+import progress
 QUESTION_LIMIT = 900
 DEFAULT_QUESTION = "Summarize the approved source with references and identify uncertainties."
 RULES = """You are a private, read-only project assistant. Answer the owner's question using only the
@@ -28,6 +29,7 @@ Give concise plain text with evidence where possible.
 class OwnerDM:
     def __init__(self, cfg, mm, backend, verifier=None):
         self.cfg, self.mm, self.backend = cfg, mm, backend
+        self.status_enabled = progress.enabled(cfg.get("status_updates", False))
         me = mm.call("/users/me")
         self.bot = checked(ID, me["id"])
         self.owner = checked(ID, cfg["owner_user_id"])
@@ -164,6 +166,7 @@ class OwnerDM:
                 or post.get("type", "") or post.get("delete_at", 0) or post.get("edit_at")
                 or post.get("root_id") or post.get("file_ids")
                 or (post.get("metadata") or {}).get("files")
+                or (post.get("props") or {}).get("peers_status_v1")
                 or (post.get("props") or {}).get("from_webhook")
                 or (post.get("props") or {}).get("attachments")):
             return
@@ -188,6 +191,13 @@ class OwnerDM:
         if not added:
             return
 
+        def verify():
+            self.check_dm()
+            same_post(self.mm, post)
+        with progress.show(self.status_enabled, self.receipts, self.mm, post["id"], self.channel, "", verify):
+            self.handle_owner_claim(post, verb, identifier, question)
+
+    def handle_owner_claim(self, post, verb, identifier, question):
         def respond(message):
             self.check_dm()
             same_post(self.mm, post)

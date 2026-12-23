@@ -13,6 +13,7 @@ def safe(post):
     props = post.get("props") or {}
     return (not post.get("type") and not post.get("delete_at") and not post.get("edit_at")
             and not props.get("from_webhook") and not props.get("attachments")
+            and not props.get("peers_status_v1")
             and not post.get("file_ids") and not (post.get("metadata") or {}).get("files")
             and isinstance(post.get("message"), str))
 

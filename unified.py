@@ -34,7 +34,7 @@ def routes(cfg):
     channels, people, bots = set(), set(), {}
     if project is not None:
         if set(project) - {"channel_id", "human_ids", "peers", "reference_path",
-                           "read_roots", "project_search", "project_files", "project_memory", "approval_requests", "runtime"}:
+                           "read_roots", "project_search", "project_files", "project_memory", "approval_requests", "runtime", "status_updates"}:
             raise ValueError("Unexpected project privilege")
         channel = checked(ID, project["channel_id"])
         channels.add(channel)
@@ -48,7 +48,7 @@ def routes(cfg):
         if item is not cfg["owner"] and role not in ("human", "bot"):
             raise ValueError("Invalid DM role")
         allowed = {"user_id", "channel_id", "ttl_seconds", "automatic", "calls_per_hour",
-                   "search", "files", "runtime", "budget", "read_roots"}
+                   "search", "files", "runtime", "budget", "read_roots", "status_updates"}
         if role == "owner":
             allowed.update({"sources", "native_tools", "owner_harness"})
         else:

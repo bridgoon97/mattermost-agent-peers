@@ -28,6 +28,7 @@ class TestMattermost:
     def __init__(self):
         self.posts = {}
         self.published = []
+        self.edits = []
         self.who = {
             A: {"id": A, "username": "hermes-peer", "is_bot": True},
             B: {"id": B, "username": "pi-peer", "is_bot": True},
@@ -36,7 +37,7 @@ class TestMattermost:
         self.members = {A, B, HUMAN}
 
     def turn(self, actor):
-        def call(path, body=None):
+        def call(path, body=None, *, method=None):
             if path == "/users/me":
                 return self.who[actor]
             if path == "/users/"+HUMAN:
@@ -57,6 +58,13 @@ class TestMattermost:
                 items = sorted(((p["create_at"], i) for i,p in self.posts.items()
                                 if p.get("root_id") == root and (p["create_at"], i) < cursor), reverse=True)
                 return {"posts": {i: self.posts[i] for _,i in items[:int(args["perPage"][0])]}}
+            if path.endswith("/patch"):
+                assert method == "PUT"
+                post = self.posts[path.split("/")[2]]
+                assert post["user_id"] == actor
+                self.edits.append((post["id"], body["message"]))
+                post.update(message=body["message"], edit_at=1)
+                return post
             if path.startswith("/posts/"):
                 return self.posts[path.split("/")[-1]]
             if path == "/posts":
