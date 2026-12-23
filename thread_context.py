@@ -24,7 +24,9 @@ def stamp(p):
 def members(mm, policy):
     rows = mm.call("/channels/"+policy.channel+"/members?per_page=200")
     if not isinstance(rows, list) or len(rows) >= 200 or any(
-            row.get("channel_id") != policy.channel for row in rows):
+            not isinstance(row, dict) or row.get("channel_id") != policy.channel
+            or not isinstance(row.get("user_id"), str) or not IDENT.fullmatch(row["user_id"])
+            for row in rows):
         raise ValueError("Cannot establish complete private membership")
     return {row["user_id"] for row in rows}
 
@@ -36,6 +38,8 @@ class Thread:
         self.root = post.get("root_id") or post["id"]
         self.audience = members(mm, policy)
         self.allowed = self.audience & (policy.humans | set(policy.peers) | {policy.own_id})
+        if self.allowed != self.audience:
+            raise ValueError("Unapproved project recipient")
         if not {policy.own_id, post["user_id"]} <= self.allowed:
             raise ValueError("Inactive sender or bot")
         self.original = post if post["id"] == self.root else mm.call("/posts/"+self.root)
@@ -49,9 +53,23 @@ class Thread:
                 and not row.get("type") and not row.get("delete_at")
                 and not (row.get("props") or {}).get("from_webhook"))
 
+    def verify_identity(self, actor):
+        if actor not in self.allowed:
+            raise ValueError("Unapproved project identity")
+        profile = self.mm.call("/users/"+actor)
+        peer = self.policy.peers.get(actor)
+        if (profile.get("id") != actor or profile.get("delete_at")
+                or (actor in self.policy.humans and (profile.get("is_bot") or profile.get("is_guest")))
+                or (peer and (profile.get("is_bot") is not True or profile.get("username") != peer))
+                or (actor == self.policy.own_id and (profile.get("is_bot") is not True
+                                                      or profile.get("username") != self.policy.name))):
+            raise ValueError("Project identity changed")
+
     def verify(self):
         if members(self.mm, self.policy) != self.audience:
             raise ValueError("Channel membership changed")
+        for actor in {self.original["user_id"], self.post["user_id"], self.policy.own_id}:
+            self.verify_identity(actor)
         for expected in (self.original, self.post):
             fresh = self.mm.call("/posts/"+expected["id"])
             if any(fresh.get(k) != expected.get(k) for k in (

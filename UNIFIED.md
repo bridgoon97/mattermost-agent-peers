@@ -1,5 +1,7 @@
 # 一个 Bot 的独立会话
 
+[Switch-inspired reliability, delivery receipts and intranet boundaries](SWITCH_DESIGN.md)
+
 [Optional owner-only native Hermes and Pi tools](NATIVE.md)
 
 [Scoped repository tools for owner, direct and project / read_roots](OWNER_FILES.md)

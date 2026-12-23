@@ -12,6 +12,7 @@ import threading
 
 from bridge import Bridge, ID, NAME, JSONClient, checked, endpoint, make_backend
 from dialog import Dialog
+from transport import PollDelay
 import portable
 
 
@@ -137,14 +138,17 @@ def worker(route, profile, bots, ready, start, stop):
                    Dialog(cfg, mm, backend, role, options, bots if role == "owner" else {}))
         ready.put(True)
         start.wait()
+        delay = PollDelay()
         while not stop.is_set():
+            success = False
             try:
                 if session.browser:
                     session.browser.expire()
                 session.poll()
+                success = True
             except (OSError, ValueError, KeyError, sqlite3.Error, subprocess.SubprocessError) as error:
                 print(role, "poll failed", type(error).__name__, file=sys.stderr, flush=True)
-            stop.wait(3)
+            stop.wait(delay.next(success))
     except Exception as error:
         print(role, "worker failed", type(error).__name__, file=sys.stderr, flush=True)
         ready.put(False)

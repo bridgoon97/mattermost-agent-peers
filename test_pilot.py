@@ -34,8 +34,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/synthetic-status":
             result = {"polls": self.server.polls, "sent": self.server.sent}
         elif path == "/api/v4/users/"+HUMAN:
-            result = dict(id=HUMAN, is_bot=False)
-        elif path == "/api/v4/users/me":
+            result = dict(id=HUMAN, is_bot=False, roles="system_user")
+        elif path in ("/api/v4/users/me", "/api/v4/users/"+user):
             result = dict(id=user, username=name, is_bot=True)
         elif path == "/api/v4/channels/" + channel:
             result = dict(id=channel, type="D" if owner else "P", name=HUMAN + "__" + user)
@@ -47,9 +47,9 @@ class Handler(BaseHTTPRequestHandler):
             result = self.server.current
         elif path == "/api/v4/channels/" + channel + "/posts":
             self.server.polls += 1
-            result = {"posts": {"p": dict(id="p"*26, user_id=HUMAN, channel_id=channel,
+            result = {"order": ["p"*26], "posts": {"p"*26: dict(id="p"*26, user_id=HUMAN, channel_id=channel,
                                           create_at=int(time.time()*1000)+1, message=message)}}
-            self.server.current = result["posts"]["p"]
+            self.server.current = result["posts"]["p"*26]
         elif path == "/v1/toolsets":
             result = []
         elif path == "/v1/chat/completions":
@@ -59,7 +59,8 @@ class Handler(BaseHTTPRequestHandler):
             result = {"choices": [{"message": {"content": reply}}]}
         elif path == "/api/v4/posts":
             self.server.sent.append(self.body)
-            result = {}
+            result = dict(id="s"+str(len(self.server.sent)).zfill(25), user_id=user,
+                          channel_id=channel, root_id=self.body.get("root_id", ""))
         else:
             return self.send_error(404)
         self.send_response(200)

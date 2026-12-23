@@ -40,6 +40,7 @@ class TestCapabilities(unittest.TestCase):
 
     def test_project_cannot_enable_native(self):
         mm = TestMattermost()
+        mm.members = {A, HUMAN}
         backend = QueueBackend({"answer": "public", "tool_call": "shell"})
         cfg = dict(bot_name="hermes-peer", channel_id=CHANNEL, human_ids=[HUMAN],
                    state_path=str(self.path/"team.db"))

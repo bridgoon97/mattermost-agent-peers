@@ -10,12 +10,12 @@ import sqlite3
 import subprocess
 import sys
 import time
-from urllib.parse import urlencode
 
 from approval import ALIAS, REQUEST_ID, open_queue
 from bridge import (ID, NAME, JSONClient, make_backend, checked, endpoint, neutral)
 
 from documents import Sources
+from transport import Receipts, read_window, same_post, PollDelay
 QUESTION_LIMIT = 900
 DEFAULT_QUESTION = "Summarize the approved source with references and identify uncertainties."
 RULES = """You are a private, read-only project assistant. Answer the owner's question using only the
@@ -66,8 +66,14 @@ class OwnerDM:
             raise ValueError("DM state belongs to another scope")
         self.db.execute("INSERT OR IGNORE INTO scope VALUES (?)", (identity,))
         self.db.commit()
+        self.receipts = Receipts(self.db, self.bot)
 
     def check_dm(self):
+        profile = self.mm.call("/users/" + self.owner)
+        if (profile.get("id") != self.owner or profile.get("is_bot", False) is not False
+                or profile.get("is_guest") or profile.get("delete_at")
+                or "system_user" not in profile.get("roles", "").split()):
+            raise ValueError("Owner is not an active full human member")
         ch = self.mm.call("/channels/" + self.channel)
         members = self.mm.call("/channels/" + self.channel + "/members?per_page=4")
         expected = {self.owner, self.bot}
@@ -77,9 +83,10 @@ class OwnerDM:
                 {m.get("user_id") for m in members} != expected):
             raise ValueError("Expected exact two-member owner/Bot direct message")
 
-    def post(self, message):
+    def post(self, message, event, purpose="reply"):
         self.check_dm()
-        self.mm.call("/posts", {"channel_id": self.channel, "message": message})
+        return self.receipts.send(self.mm, event, purpose,
+                                 {"channel_id": self.channel, "message": message})
 
     def active(self, request, now):
         if self.queue is None or not REQUEST_ID.fullmatch(request):
@@ -135,17 +142,15 @@ class OwnerDM:
                     f"Project thread {found['root_id']} post {found['origin_post']} requests source `{found['alias']}`. "
                     f"Expires in about {max(1, (found['expires'] - now + 59) // 60)} minute(s). "
                     f"Reply `!approve {request} [your question]` for a one-time read here. "
-                    f"To decline, reply `!deny {request}`. Nothing will be posted to the project channel."
+                    f"To decline, reply `!deny {request}`. Nothing will be posted to the project channel.",
+                    request, "notice"
                 )
 
     def poll(self):
         self.check_dm()
         self.notify(int(time.time()))
-        path = "/channels/" + self.channel + "/posts?" + urlencode({"since": max(0, self.since - 1000)})
-        posts = self.mm.call(path).get("posts", {})
-        if len(posts) >= 60:
-            raise ValueError("Too many direct messages in the poll interval")
-        for post in sorted(posts.values(), key=lambda p: (p.get("create_at", 0), p.get("id", ""))):
+        posts = read_window(self.mm, self.channel, self.since, self.started)
+        for post in posts:
             stamp = post.get("create_at", 0)
             if stamp >= self.started:
                 try:
@@ -156,7 +161,8 @@ class OwnerDM:
 
     def handle(self, post):
         if (post.get("channel_id") != self.channel or post.get("user_id") != self.owner
-                or post.get("type", "") or post.get("delete_at", 0) or post.get("file_ids")
+                or post.get("type", "") or post.get("delete_at", 0) or post.get("edit_at")
+                or post.get("root_id") or post.get("file_ids")
                 or (post.get("metadata") or {}).get("files")
                 or (post.get("props") or {}).get("from_webhook")
                 or (post.get("props") or {}).get("attachments")):
@@ -176,13 +182,20 @@ class OwnerDM:
             return
         checked(ID, post["id"])
         self.check_dm()
+        same_post(self.mm, post)
         added = self.db.execute("INSERT OR IGNORE INTO seen VALUES (?)", (post["id"],)).rowcount
         self.db.commit()
         if not added:
             return
+
+        def respond(message):
+            self.check_dm()
+            same_post(self.mm, post)
+            self.post(message, post["id"])
+
         if verb == "ask":
             if identifier not in self.sources.entries:
-                self.post("Source is not available to this DM profile.")
+                respond("Source is not available to this DM profile.")
                 return
             source = identifier
             request_context = ""
@@ -192,32 +205,34 @@ class OwnerDM:
             data = self.active(identifier, now)
             recorded = self.db.execute("SELECT scope FROM notices WHERE request=?", (identifier,)).fetchone()
             if not data or not recorded or recorded[0] != self.snapshot(data):
-                self.post("No active, unchanged request with that ID.")
+                respond("No active, unchanged request with that ID.")
                 return
             used = self.db.execute("INSERT OR IGNORE INTO used VALUES (?, ?)",
                                    (identifier, data["expires"])).rowcount
             self.db.commit()
             if not used:
-                self.post("That one-time approval has already been used.")
+                respond("That one-time approval has already been used.")
                 return
             if verb == "deny":
-                self.post("Request denied; no source was read.")
+                respond("Request denied; no source was read.")
                 return
             try:
                 self.verify_project_scope(data)
                 self.check_dm()
             except (OSError, ValueError, KeyError):
-                self.post("Original private project thread or membership no longer verifies; no source was read.")
+                respond("Original private project thread or membership no longer verifies; no source was read.")
                 return
             # Verification includes network round trips. Recheck the exact notice
             # after those calls, without ever restoring a consumed grant.
             current = self.active(identifier, int(time.time()))
             if not current or self.snapshot(current) != recorded[0]:
-                self.post("Approval expired or changed during verification; no source was read.")
+                respond("Approval expired or changed during verification; no source was read.")
                 return
             source = data["alias"]
             request_context = f" For project thread {data['root_id']} only; not sent there."
         try:
+            self.check_dm()
+            same_post(self.mm, post)
             docs = self.sources.read(source)
             answer = self.backend.ask(RULES + json.dumps({"documents": docs, "question": question},
                                                          ensure_ascii=False))
@@ -225,9 +240,9 @@ class OwnerDM:
                 raise ValueError("Empty model answer")
         except (OSError, ValueError, KeyError, subprocess.TimeoutExpired) as exc:
             print("Source read or response failed:", type(exc).__name__, file=sys.stderr)
-            self.post("Could not read or answer from that source. A consumed approval cannot be reused.")
+            respond("Could not read or answer from that source. A consumed approval cannot be reused.")
             return
-        self.post(neutral(answer, 1800) + request_context)
+        respond(neutral(answer, 1800) + request_context)
 
 
 def run():
@@ -251,12 +266,15 @@ def run():
         print("Owner DM ready; no messages retrieved or sent.")
         return
     print("Ready for exact-owner DM posts only.", flush=True)
+    delay = PollDelay()
     while True:
+        success = False
         try:
             owner.poll()
+            success = True
         except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
             print("DM iteration failed:", type(exc).__name__, file=sys.stderr)
-        time.sleep(3)
+        time.sleep(delay.next(success))
 
 
 if __name__ == "__main__":

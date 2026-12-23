@@ -39,7 +39,7 @@ class Pair:
             return self.rows[path.split("/")[-1]]
         if path == "/posts":
             self.replies.append(body)
-            return self.send(body["message"], user_id=A, props=body.get("props", {}))
+            return self.send(body["message"], user_id=A, props=body.get("props", {}), root_id=body.get("root_id", ""))
         raise AssertionError(path)
 
 
@@ -118,6 +118,15 @@ class UnifiedTests(unittest.TestCase):
         self.mm.members.append(B)
         with self.assertRaises(ValueError):
             bot.handle(self.mm.send("changed"))
+
+    def test_peer_consultation_with_modest_clock_skew(self):
+        self.mm = Pair(B)
+        bot = self.open("bot", username="bravo")
+        post = self.mm.send("synthetic question", props={"dialog_step": 0},
+                            create_at=int(time.time()*1000)+500)
+        bot.handle(post)
+        self.assertEqual(len(self.backend.prompts), 1)
+        self.assertTrue(self.mm.replies[-1]["props"]["dialog_done"])
 
     def test_consultations_use_independent_threads(self):
         self.mm = Pair(B)

@@ -11,6 +11,7 @@ import time
 
 from bridge import ID, JSONClient, checked, endpoint, neutral
 from owner_dm import OwnerDM, QUESTION_LIMIT
+from transport import same_post, PollDelay
 import portable
 
 
@@ -56,10 +57,13 @@ class NativeDM(OwnerDM):
         try:
             answer = self.backend.ask(match[1].strip())
         except (OSError, ValueError, subprocess.SubprocessError):
-            self.post("Isolated tool turn failed. No automatic retry.")
+            self.verify_owner()
+            same_post(self.mm, post)
+            self.post("Isolated tool turn failed. No automatic retry.", ident)
             return
         self.verify_owner()
-        self.post(neutral(answer, 1800))
+        same_post(self.mm, post)
+        self.post(neutral(answer, 1800), ident)
 
 
 def run():
@@ -89,12 +93,15 @@ def run():
     print("Offline tool DM ready. Tool output goes to the owner DM.", flush=True)
     if args.check:
         return
+    delay = PollDelay()
     while True:
+        success = False
         try:
             bot.poll()
+            success = True
         except (OSError, ValueError, KeyError, sqlite3.Error) as exc:
             print("Native DM iteration failed:", type(exc).__name__, file=sys.stderr)
-        time.sleep(3)
+        time.sleep(delay.next(success))
 
 
 if __name__ == "__main__":

@@ -184,6 +184,13 @@ def exercise(api, user, admin, team, channel, ids, tokens, human, owner, folder,
         return
     alpha = launch("alpha")
     launch("bravo")
+    # Real Mattermost ordered-page boundary, with inert, unmentioned synthetic posts.
+    from transport import read_window
+    cutoff = int(time.time()*1000)
+    burst = {send(channel, "synthetic paged background note " + str(i))["id"] for i in range(65)}
+    rows = read_window(JSONClient(base+"/api/v4", tokens["alpha"]), channel, cutoff, cutoff)
+    assert burst <= {p["id"] for p in rows}
+    print("real 65-post bounded cursor window verified; unmentioned notes remain inert", flush=True)
     from concurrent.futures import ThreadPoolExecutor
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(ask, personal, "unit = UNIT-MM")

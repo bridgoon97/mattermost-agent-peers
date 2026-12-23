@@ -8,7 +8,7 @@ import unittest
 from approval import open_queue
 from bridge import Bridge
 from owner_dm import OwnerDM, Sources
-from test_bridge import A, B, CHANNEL, HUMAN, OUTSIDE, QueueBackend, TestMattermost
+from test_bridge import A, B, CHANNEL, HUMAN, OUTSIDE, QueueBackend, TestMattermost, channel_page
 
 DM = "d" * 26
 DM_BOT = "m" * 26
@@ -30,16 +30,20 @@ class Scenario:
     def dm(self, path, body=None):
         if path == "/users/me":
             return {"id": DM_BOT, "username": "private-agent", "is_bot": True}
+        if path == "/users/" + HUMAN:
+            return dict(id=HUMAN, roles="system_user", is_bot=False)
         if path == "/channels/" + DM:
             return {"id": DM, "type": "D", "name": "__".join(sorted(self.members))}
         if path.startswith("/channels/" + DM + "/members?"):
             return [{"user_id": ident} for ident in self.members]
         if path.startswith("/channels/" + DM + "/posts?"):
-            return {"posts": self.messages.copy()}
+            return channel_page(self.messages, DM, path)
+        if path.startswith("/posts/"):
+            return self.messages[path.split("/")[-1]]
         if path == "/posts":
             assert body["channel_id"] == DM
             self.sent.append(body["message"])
-            return {}
+            return dict(id="s"+str(len(self.sent)).zfill(25), channel_id=DM, user_id=DM_BOT)
         raise AssertionError(path)
 
     def verify(self, path, body=None):

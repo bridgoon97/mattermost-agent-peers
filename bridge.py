@@ -11,7 +11,7 @@ import subprocess
 import sys
 import time
 from urllib.error import HTTPError
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, ProxyHandler, Request, build_opener
 from uuid import uuid4
 
@@ -20,6 +20,7 @@ from documents import ProjectSearch
 from thread_context import Thread, Memory, safe
 import owner_files
 from project_files import ProjectFiles
+from transport import Receipts, read_window, PollDelay, OVERLAP
 
 ID = re.compile(r"[a-z0-9]{26}")
 NAME = re.compile(r"[a-z0-9][a-z0-9_.-]{0,63}")
@@ -116,12 +117,12 @@ class Policy:
             return None  # peer relays belong to an existing, human-started thread
         return root, matched[1].strip(), author in self.peers
 
-    def render(self, raw, remaining):
+    def render(self, raw, permitted):
         val = model_object(raw)
         answer = val.get("answer", "")
         answer = neutral(answer, MAX_REPLY) if isinstance(answer, str) else ""
         target = val.get("ask_peer")
-        if remaining and isinstance(target, str) and target in self.peers.values():
+        if isinstance(target, str) and target in permitted:
             question = val.get("question", "")
             if isinstance(question, str) and question.strip():
                 question = neutral(question, MAX_POST)
@@ -336,6 +337,7 @@ class Bridge:
             raise ValueError("Use a separate state file per channel and bot")
         self.db.execute("INSERT OR IGNORE INTO control VALUES('scope', ?)", (scope,))
         self.db.commit()
+        self.receipts = Receipts(self.db, self.policy.own_id)
         self.memory = Memory(self.db, cfg["project_memory"], self.policy) if "project_memory" in cfg else None
         if not self.memory:
             self.db.execute("DROP TABLE IF EXISTS project_notes")
@@ -363,13 +365,8 @@ class Bridge:
             self.browser.expire()
         self.check_channel()
         channel = self.policy.channel
-        # The since endpoint can cap results on busy channels. Leave an overlapping
-        # window and fail safely rather than attempt recovery with unbounded reads.
-        path = "/channels/" + channel + "/posts?" + urlencode({"since": max(0, self.since - 1000)})
-        batch = self.mm.call(path).get("posts", {})
-        if len(batch) >= 60:
-            raise ValueError("Busy channel; use a dedicated low-volume Q&A channel")
-        rows = sorted(batch.values(), key=lambda p: (p.get("create_at", 0), p.get("id", "")))
+        # No dispatch until the entire recent window is available and verified.
+        rows = read_window(self.mm, channel, self.since, self.started_at)
         for post in rows:
             # Never execute or replay historical messages on startup.
             stamp = post.get("create_at", 0)
@@ -388,7 +385,7 @@ class Bridge:
             self.check_channel()
             thread.verify()
             if (thread.allowed != thread.audience or not safe(p) or thread.original.get("edit_at")
-                    or not -1000 <= time.time()*1000-p["create_at"] < 180000):
+                    or not -OVERLAP <= time.time()*1000-p["create_at"] < 180000):
                 raise ValueError("Unverified project audience")
             author = self.mm.call("/users/"+p["user_id"])
             peer = self.policy.peers.get(p["user_id"])
@@ -422,8 +419,11 @@ class Bridge:
         if result is None:
             return False
         verify()
-        self.mm.call("/posts", dict(channel_id=self.policy.channel, root_id=thread.root,
-                                    message=neutral(result, 1800), props={"source_result": True}))
+        self.receipts.send(self.mm, p["id"], "reply", dict(channel_id=self.policy.channel,
+                           root_id=thread.root, message=neutral(result, 1800),
+                           props={"source_result": True}))
+        self.db.execute("UPDATE seen SET reply=1 WHERE post=?", (p["id"],))
+        self.db.commit()
         return True
 
     def handle(self, p):
@@ -459,8 +459,11 @@ class Bridge:
             self.db.execute("INSERT OR REPLACE INTO control VALUES(?,?)", (reset_key, str(p["create_at"])))
             self.db.commit()
             self.check_channel()
-            self.mm.call("/posts", {"channel_id": self.policy.channel, "root_id": root,
+            thread.verify()
+            self.receipts.send(self.mm, p["id"], "reply", {"channel_id": self.policy.channel, "root_id": root,
                                     "message": "Thread context reset. Shared notes are unchanged."})
+            self.db.execute("UPDATE seen SET reply=1 WHERE post=?", (p["id"],))
+            self.db.commit()
             return
         files = self.policy.files
         if files and question.startswith("!share"):
@@ -483,7 +486,7 @@ class Bridge:
             self.check_channel()
             files.verify(thread)
             message = "@"+peer+" "+neutral(task, 1000) if peer else "Approved output: "+alias
-            self.mm.call("/posts", {"channel_id": self.policy.channel, "root_id": root,
+            self.receipts.send(self.mm, p["id"], "reply", {"channel_id": self.policy.channel, "root_id": root,
                                     "message": message, "file_ids": [ident],
                                     "props": {"peer_qa_v1": bool(peer)}})
             self.db.execute("UPDATE seen SET reply=1 WHERE post=?", (p["id"],))
@@ -492,7 +495,7 @@ class Bridge:
         if p.get("file_ids") and question.startswith("!"):
             return
         command = self.memory.command(question, thread) if self.memory and question else None
-        peers = self.policy.peers if hops < MAX_BOT_PER_THREAD - 1 else {}
+        peers = {uid: name for uid, name in self.policy.peers.items() if uid in thread.allowed} if hops < MAX_BOT_PER_THREAD - 1 else {}
         direct = re.fullmatch(r"!request[ \t]+([a-z][a-z0-9_-]{0,31})", question)
         aliases = self.requests.aliases if self.requests else ()
         if command is not None:
@@ -529,11 +532,16 @@ class Bridge:
                 and self.requests.request(self.policy.channel, root, p["id"], requested)):
             msg, route = "A private source review was requested from the owner. No private material will appear here.", False
         else:
-            msg, route = self.policy.render(raw, bool(peers))
+            msg, route = self.policy.render(raw, peers.values())
         self.check_channel()
         if p.get("file_ids"):
             files.verify(thread)
-        self.mm.call("/posts", {"channel_id": self.policy.channel, "root_id": root,
+        if route:
+            target = msg.split(None, 1)[0][1:]
+            recipient = next(uid for uid, name in peers.items() if name == target)
+            thread.verify_identity(recipient)
+        thread.verify()
+        self.receipts.send(self.mm, p["id"], "reply", {"channel_id": self.policy.channel, "root_id": root,
                                 "message": msg, "props": {"peer_qa_v1": route}})
         self.db.execute("UPDATE seen SET reply=1 WHERE post=?", (p["id"],))
         self.db.commit()
@@ -578,12 +586,15 @@ def run():
         print("Ready; no messages retrieved or sent.")
         return
     print("Ready for new private-channel messages only.", flush=True)
+    delay = PollDelay()
     while True:
+        success = False
         try:
             bridge.poll()
+            success = True
         except (HTTPError, OSError, ValueError, KeyError, sqlite3.Error) as exc:
             print("Bridge iteration failed:", type(exc).__name__, file=sys.stderr)
-        time.sleep(3)
+        time.sleep(delay.next(success))
 
 
 if __name__ == "__main__":

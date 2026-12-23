@@ -12,6 +12,18 @@ A, B, HUMAN, OUTSIDE, CHANNEL = [c * 26 for c in "abhxc"]
 CREDENTIAL = "not-a-real-credential"
 
 
+def channel_page(posts, channel, path):
+    from urllib.parse import parse_qs
+    q = parse_qs(path.split("?", 1)[1])
+    rows = sorted((p for p in posts.values() if p["channel_id"] == channel),
+                  key=lambda p: (p["create_at"], p["id"]), reverse=True)
+    if "before" in q:
+        anchor = next(index for index,p in enumerate(rows) if p["id"] == q["before"][0])
+        rows = rows[anchor+1:]
+    rows = rows[:int(q.get("per_page", ["60"])[0])]
+    return {"order": [p["id"] for p in rows], "posts": {p["id"]: p for p in rows}}
+
+
 class TestMattermost:
     def __init__(self):
         self.posts = {}
@@ -34,7 +46,7 @@ class TestMattermost:
             if path == "/channels/" + CHANNEL:
                 return {"id": CHANNEL, "type": self.channel_type}
             if path.startswith("/channels/" + CHANNEL + "/posts?"):
-                return {"posts": self.posts.copy()}
+                return channel_page(self.posts, CHANNEL, path)
             if path.startswith("/channels/" + CHANNEL + "/members?"):
                 return [dict(channel_id=CHANNEL, user_id=i) for i in self.members]
             if "/thread?" in path:
@@ -48,7 +60,7 @@ class TestMattermost:
             if path.startswith("/posts/"):
                 return self.posts[path.split("/")[-1]]
             if path == "/posts":
-                self.published.append(self.post(actor, body["message"], body["root_id"], body["props"]))
+                self.published.append(self.post(actor, body["message"], body.get("root_id",""), body.get("props")))
                 return self.published[-1]
             raise AssertionError(path)
         return type("MockMM", (), {"call": staticmethod(call)})()
