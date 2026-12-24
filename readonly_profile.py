@@ -11,7 +11,7 @@ import sys
 import tempfile
 import time
 
-from owner_files import BLOCK, LIMIT, decode, inspect, walk
+from owner_files import BLOCK, LIMIT, NativeUnavailable, decode, inspect, walk
 
 
 class PiReader:
@@ -35,7 +35,7 @@ class PiReader:
             raise ValueError("Unvalidated Pi SDK")
         self.run("alpha\nbeta", 2, 1, "beta")
 
-    def run(self, text, first, count, expected):
+    def _execute(self, request):
         from isolated_agent import filter_file
         args = ["/usr/bin/bwrap", "--unshare-all", "--unshare-user", "--disable-userns",
                 "--die-with-parent", "--new-session", "--clearenv", "--setenv", "HOME", "/empty",
@@ -48,7 +48,7 @@ class PiReader:
                     ("libdl.so.2", "libstdc++.so.6", "libm.so.6", "libgcc_s.so.1", "libpthread.so.0", "libc.so.6"))
         for lib in libs:
             args += ["--ro-bind", lib, lib]
-        payload = json.dumps(dict(text=text, first=first, count=count), ensure_ascii=False).encode()
+        payload = json.dumps(request, ensure_ascii=False).encode()
         try:
             with tempfile.TemporaryFile() as policy:
                 filter_file(policy)
@@ -58,16 +58,41 @@ class PiReader:
                 proc = subprocess.run(args, env={}, input=payload, pass_fds=(policy.fileno(),),
                                       stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=10, check=True)
                 result = json.loads(proc.stdout)
+                if not isinstance(result, str):
+                    raise ValueError("Unexpected SDK response")
+                return result
         except (OSError, subprocess.SubprocessError, ValueError) as exc:
-            raise ValueError("Isolated Pi read failed") from exc
+            raise NativeUnavailable("Isolated Pi operation failed") from exc
+
+    def directory(self, op, entries, name):
+        if op not in ("pi_ls", "pi_find") or len(entries) > 24:
+            raise NativeUnavailable("Invalid SDK directory operation")
+        result = self._execute(dict(op=op, entries=entries, name=name))
+        if op == "pi_ls":
+            expected = entries
+            empty = "(empty directory)"
+        else:
+            expected = [item for item in entries if not item.endswith("/") and name in item.split("/")[-1]]
+            empty = "No files found matching pattern"
+        if not expected and result == empty:
+            return []
+        actual = result.split("\n")
+        if sorted(actual) != sorted(expected):
+            raise NativeUnavailable("Unverified SDK manifest")
+        return actual
+
+    def run(self, text, first, count, expected):
+        result = self._execute(dict(op="read", text=text, first=first, count=count))
         remaining = text.count("\n")+2-first-count
         suffix = f"\n\n[{remaining} more lines in file. Use offset={first+count} to continue.]" if remaining > 0 else ""
         if result != expected+suffix:
-            raise ValueError("Unexpected Pi result")
+            raise NativeUnavailable("Unexpected Pi result")
         return result[:len(expected)]
 
 
 class Profile:
+    TOOL_SET = frozenset({"list", "find", "search", "read", "pi_ls", "pi_find", "next"})
+
     def __init__(self, browser, cfg):
         if (not browser or not browser.aliases or not isinstance(cfg, dict)
                 or set(cfg)-{"mode", "skills", "pi_sdk"} or cfg.get("mode") != "read_only"):
@@ -79,12 +104,16 @@ class Profile:
         self.catalog = {}
         for name, spec in self.skills.items():
             if (not isinstance(name, str) or not re.fullmatch("[a-z][a-z0-9_-]{0,30}", name) or not isinstance(spec, dict)
-                    or set(spec) != {"path","description","sha256"}
+                    or set(spec) - {"tools"} != {"path","description","sha256"}
                     or not isinstance(spec["description"], str) or not spec["description"].isprintable()
                     or not 1 <= len(spec["description"]) <= 160 or BLOCK.search(spec["description"])
                     or any(ch in spec["description"] for ch in "/\\:@")
                     or not isinstance(spec["sha256"], str) or not re.fullmatch("[0-9a-f]{64}", spec["sha256"])):
                 raise ValueError("Invalid approved skill")
+            if "tools" in spec:
+                tools = spec["tools"]
+                if not isinstance(tools, list) or not all(isinstance(t, str) and t in self.TOOL_SET for t in tools):
+                    raise ValueError("Invalid skill tool ceiling")
             self.catalog[name] = spec["description"]
             self.load(name)
         self.reader = PiReader(cfg["pi_sdk"]) if "pi_sdk" in cfg else None
@@ -106,6 +135,12 @@ class Profile:
         if hashlib.sha256(raw).hexdigest() != spec["sha256"]:
             raise ValueError("Approved skill changed")
         return decode(raw)
+
+    def permitted(self):
+        tools = self.TOOL_SET if self.reader else self.TOOL_SET - {"pi_ls", "pi_find"}
+        for name in self.used:
+            tools = tools.intersection(self.skills[name].get("tools", self.TOOL_SET))
+        return tools
 
     def verify(self):
         for name in self.used:
@@ -147,6 +182,8 @@ def turn(browser, db, post):
         yield
         state = "finished"
     finally:
+        if profile.used and "next" not in profile.permitted():
+            browser.expire(True)
         db.execute("UPDATE readonly_audit SET files=?, skills=?, state=? WHERE event=?",
                    (len(profile.versions), len(profile.used), state, event))
         db.commit()

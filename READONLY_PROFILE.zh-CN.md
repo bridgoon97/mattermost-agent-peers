@@ -8,7 +8,7 @@
 |---|---|
 | 桥接只读工具 | 授权目录内列出、查找、搜索、读取、续页。Windows 原生沿用 NT 句柄检查，Linux/WSL 沿用挂载点、目录身份和文件检查。 |
 | 审核过的 Markdown | 向模型提供名称和说明，由模型按需选择正文。只传文本，绝不启动 Skill 所附脚本、安装器或链接。 |
-| Pi SDK 原生 read | 仅可选的 Linux x86-64 隔离子进程。使用真实 `createReadTool` 的定制文件操作。接收单个已检查文本，无权打开宿主资料目录。 |
+| Pi SDK 原生 read、ls、find | 仅可选的 Linux x86-64 隔离子进程。使用真实 `createReadTool`、`createLsTool` 和 `createFindTool`，文件操作仅可见桥接交付的单份文本或一页已核验的相对名称，无权打开宿主资料目录。 |
 | Hermes | 普通无工具 API 可搭配上述桥接能力。新配置不启动 Hermes 原生工具。旧版原生服务依赖外部 OS 隔离，详见 [NATIVE.md](NATIVE.md)。 |
 | 记忆 | 各路由使用独立桥接状态。项目沿用原帖指针、受众和撤销复核。不会加载个人 Hermes memory、Pi 会话或 pi-memory。 |
 | 扩展、MCP、原生 Skill 加载器 | 本配置不支持。未知选项拒绝，不能以自然语言启用。 |
@@ -37,7 +37,15 @@ Linux 或 WSL 可用 `sha256sum /REPLACE/TeamDocs/review.md`。WSL 采用 Linux 
 
 已合成验证的组合为 WSL Linux x86-64、Pi SDK 0.84.2、Node 24.18.0、bubblewrap 0.9.0、libseccomp.so.2 和 glibc。固定版本不匹配、启动自检失败或不支持命名空间时拒绝。Windows 原生不支持 `pi_sdk`，可只用桥接和文本 Skill。不要把旧版服务的 Pi 0.84.4 或 Hermes 0.21.0 版本检查当成本配置的兼容证明。
 
-每次读取新建进程，仅挂载运行时、库和固定脚本。清空继承环境，使用独立命名空间、只读根、seccomp 套接字限制和 Node 权限模式。无宿主 HOME、用户资料根、模型凭证、脚本执行入口和持久会话。桥接先检查单个文件并通过管道发送文本，范围读取时工作进程可见该文件经检查的全文，最多 512 KiB；桥接只接受与授权范围一致的结果。搜索、目录遍历、Skill 摘要校验仍由桥接处理。此工作进程没有模型连接，独立于负责决策的后端。进程超时或结果不一致时拒绝读取。
+每次读取新建进程，仅挂载运行时、库和固定脚本。清空继承环境，使用独立命名空间、只读根、seccomp 套接字限制和 Node 权限模式。无宿主 HOME、用户资料根、模型凭证、脚本执行入口和持久会话。桥接先检查单个文件并通过管道发送文本，范围读取时工作进程可见该文件经检查的全文，最多 512 KiB；桥接只接受与授权范围一致的结果。正文搜索、宿主目录遍历、Skill 摘要校验仍由桥接处理。此工作进程没有模型连接，独立于负责决策的后端。进程超时或结果不一致时拒绝读取。
+
+## 原生目录工具和 Skill 的调用限制
+
+发 `!help` 查看本路由启用的原生工具和 Skill 名称。模型可以选择 `pi_ls` 按页查看当前目录，或选择 `pi_find` 在递归枚举的一页文件名中按区分大小写的字面子串匹配。桥接每页最多检查 64 项、选取 24 项，SDK 只处理这页清单。返回值逐项核对，不能添加、遗漏或替换名称。空页可能仍有后续，继续时验证原身份、会话、目录和授权范围。`pi_find` 使用 SDK 的自定义 glob 接口，不启动 fd。SDK 列表的顺序只适用于单页。
+
+Pi 0.84.2 的 grep 实现会定位或尝试下载 rg，再生成子进程。不开放该执行路径。普通 `search` 仍可独立搜索已授权文本。要求调用未启用的原生操作或 SDK 返回未通过复核时，返回拒绝信息，不用普通工具伪造原生结果。模型可能误判用户意图，确认实际配置请使用 `!help`。目前未启用 Hermes 原生工具、Windows 子进程、原生记忆或执行型扩展。
+
+可在单条已批准 Skill 的 `path`、`description`、`sha256` 同级增加 `"tools": ["read", "find"]`。可选值为 `read`、`list`、`find`、`search`、`next`、`pi_ls`、`pi_find`。这只收紧本轮加载 Skill 之后的文件调用。多条限制取交集；`[]` 禁止后续文件操作。无法启用路由没有的能力。显式限制会清除之前的分页游标。未配置时沿用路由权限。它不限制用户直接访问已授权根，也无法收回已经交给模型的内容。不要依靠 Skill 限制代替根目录授权。
 
 ## 复核与审计
 
@@ -45,6 +53,6 @@ Linux 或 WSL 可用 `sha256sum /REPLACE/TeamDocs/review.md`。WSL 采用 Linux 
 
 各路由 SQLite 的 `readonly_audit` 只保留事件、作者、根帖 ID、时间、配置的引擎、涉及的唯一读取文件数和 Skill 数、处理状态。下次进入时清理，最多约 2,000 条或 30 天。计数不含目录枚举和搜索扫描。`finished` 表示浏览流程结束，可能是跳过或拒绝。投递确认看 `delivery_receipts`。不会记录提示、正文、路径或密钥。
 
-运行 `python3 -B -m unittest test_readonly_profile -v` 做合成回归。另行提供经过审核的临时 SDK 副本和 Node 绝对路径，通过环境变量 `PILOT_TEST_PI_SDK`、`PILOT_TEST_NODE` 启用两个真实运行时测试。不会自动安装依赖、连接真实模型或联系 Mattermost。
+运行 `python3 -B -m unittest test_readonly_profile -v` 做合成回归。另行提供经过审核的临时 SDK 副本和 Node 绝对路径，通过环境变量 `PILOT_TEST_PI_SDK`、`PILOT_TEST_NODE` 启用三个真实运行时测试。不会自动安装依赖、连接真实模型或联系 Mattermost。
 
 参考 [Pi SDK](https://docs.pi.dev/latest/sdk)、[Pi Skills](https://docs.pi.dev/latest/skills)、[Pi Extensions](https://docs.pi.dev/latest/extensions)、[Hermes 工具集](https://github.com/NousResearch/hermes-agent/blob/main/tools/toolsets.py)、[Skills](https://github.com/NousResearch/hermes-agent/blob/main/tools/skills_tool.py)、[memory](https://github.com/NousResearch/hermes-agent/blob/main/tools/memory_tool.py)。上游主分支会变化，实际运行以本地版本和自检为准。

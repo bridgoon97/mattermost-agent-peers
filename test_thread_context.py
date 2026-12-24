@@ -235,3 +235,55 @@ class ContextTests(unittest.TestCase):
         self.ask("when?", root)
         self.assertNotIn("freeze on Friday", self.backend.prompts[-1])
         self.assertFalse(self.bot.db.execute("SELECT post FROM project_notes WHERE post=?", (row["id"],)).fetchall())
+
+    def test_manual_and_keyword_notes_reject_audience_change_after_restart(self):
+        self.cfg["project_memory"]["automatic"] = True
+        self.restart()
+        self.ask("!remember scoped-manual")
+        self.ask("unit = scoped-auto")
+        self.restart()
+        self.ask("review?")
+        for value in ("scoped-manual", "scoped-auto"):
+            self.assertIn(value, self.backend.prompts[-1])
+        self.mm.members.remove(B)
+        self.ask("review?")
+        for value in ("scoped-manual", "scoped-auto"):
+            self.assertNotIn(value, self.backend.prompts[-1])
+        self.assertFalse(self.bot.db.execute("SELECT * FROM note_scope").fetchall())
+
+    def test_temporary_address_cannot_read_remove_or_save_notes(self):
+        self.cfg["project_memory"]["automatic"] = True
+        self.restart()
+        self.ask("!remember retained")
+        post = self.mm.post(HUMAN, "@hermes-peer unit = transient")
+        thread = Thread(self.bot.mm, self.bot.policy, post)
+        self.bot.policy.rules[HUMAN] = []
+        self.assertEqual(self.bot.memory.read(thread), [])
+        self.bot.memory.remember("unit = transient", thread)
+        self.assertIn("unavailable", self.bot.memory.command("!forget", thread))
+        self.bot.policy.rules[HUMAN] = "all"
+        self.ask("review?")
+        self.assertIn("retained", self.backend.prompts[-1])
+        self.assertNotIn("transient", self.backend.prompts[-1])
+
+    def test_legacy_unbound_notes_not_assigned_new_audience(self):
+        manual = self.ask("!remember orphaned")
+        self.bot.db.execute("DELETE FROM note_scope WHERE post=?", (manual["id"],))
+        self.bot.db.commit()
+        self.restart()
+        self.ask("review?")
+        self.assertNotIn("orphaned", self.backend.prompts[-1])
+        self.assertTrue(self.bot.db.execute("SELECT post FROM project_notes").fetchone())
+
+    def test_model_binding_survives_legacy_upgrade(self):
+        self.model_mode()
+        self.select("synthetic old decision")
+        self.bot.db.execute("DROP TABLE note_scope")
+        self.bot.db.commit()
+        self.restart()
+        self.ask("review?")
+        self.assertIn("synthetic old decision", self.backend.prompts[-1])
+        self.cfg["project_memory"]["project"] = "two"
+        self.restart()
+        self.ask("review?")
+        self.assertNotIn("synthetic old decision", self.backend.prompts[-1])

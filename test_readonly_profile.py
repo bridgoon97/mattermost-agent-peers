@@ -307,3 +307,117 @@ server.listen(0, "127.0.0.1");
         with patch.object(ro, "__file__", str(self.folder/"module.py")), \
                 patch.dict(os.environ, SYNTHETIC_PRIVATE="synthetic"):
             ro.PiReader(dict(sdk=os.environ["PILOT_TEST_PI_SDK"], node=os.environ["PILOT_TEST_NODE"]))
+
+    def test_real_pi_ls_find_and_scope(self):
+        self.config["pi_sdk"] = dict(sdk=os.environ["PILOT_TEST_PI_SDK"], node=os.environ["PILOT_TEST_NODE"])
+        bot = self.open(**self.opts)
+        (self.docs/"sub").mkdir()
+        (self.docs/"sub"/"report.md").write_bytes(b"DO_NOT_READ")
+        (self.docs/"secret.md").write_bytes(b"DO_NOT_READ")
+        (self.docs/"sub"/"outside.md").symlink_to(self.guide)
+        self.backend.items = iter([{"tool":dict(op="pi_ls",path="docs")},
+                                   {"tool":dict(op="pi_find",path="docs",name="report")},
+                                   {"answer":"done"}])
+        with patch.object(owner_files, "inspect", wraps=owner_files.inspect) as inspected:
+            bot.handle(self.mm.send("browse synthetic notes"))
+            self.assertTrue(all(not call.args[2] for call in inspected.call_args_list))
+        prompts = self.backend.prompts
+        self.assertEqual(len(prompts), 3)
+        self.assertIn("sub/", prompts[1])
+        self.assertNotIn("report.md", prompts[1])
+        self.assertIn("sub/report.md", prompts[2])
+        for denied in ("outside.md", "secret.md", "DO_NOT_READ", str(self.docs)):
+            self.assertNotIn(denied, prompts[2])
+        self.assertEqual(list(bot.file_context[2]), ["docs/sub/report.md"])
+        browser = bot.browser
+        self.addCleanup(browser.expire, True)
+        for i in range(30):
+            (self.docs/f"case{i}.md").touch()
+        page = browser.invoke(dict(op="pi_find", path="docs",name="case"), ("scope",))
+        self.assertTrue(page.startswith("下一页"))
+        with self.assertRaises(ValueError):
+            browser.page(("other",))
+        page += "\n"+browser.page(("scope",))
+        self.assertEqual(page.count("case"), 30)
+        with self.assertRaises(ValueError):
+            browser.invoke(dict(op="pi_ls",path="docs/../escape"), ("scope",))
+
+
+class NativeDenials(unittest.TestCase):
+    setUp = OwnerTests.setUp
+    open = OwnerTests.open
+
+    def test_unavailable_never_falls_back(self):
+        bot = self.open(**self.opts)
+        for op in ("pi_find","pi_ls","pi_grep","hermes_read","hermes_search","unavailable"):
+            self.backend.items = iter([{"tool":{"op":op,"path":"docs"}}])
+            bot.handle(self.mm.send("synthetic request"))
+            self.assertEqual(self.mm.replies[-1]["message"], owner_files.UNAVAILABLE)
+        self.assertFalse(bot.db.execute("SELECT * FROM turns").fetchall())
+
+    def test_reject_manifest_forgery_and_bad_arguments(self):
+        reader = object.__new__(ro.PiReader)
+        with patch.object(reader, "_execute", return_value="different.md"):
+            for op in ("pi_ls","pi_find"):
+                with self.assertRaises(owner_files.NativeUnavailable):
+                    reader.directory(op, ["ok.md"], "ok")
+        bot = self.open(**self.opts)
+        bot.browser.profile.reader = reader
+        for changes in (dict(name="../"),dict(name="a\\b"),dict(name=""),dict(name=True),
+                        dict(name="ok",shell=True)):
+            with self.assertRaises(ValueError):
+                bot.browser.invoke(dict(op="pi_find",path="docs",**changes), ())
+
+    def test_skill_ceiling_intersection_and_reset(self):
+        current = self.config["skills"]["review"]
+        current["tools"] = ["list"]
+        self.config["skills"]["broad"] = dict(current, tools=["list","search","read"])
+        bot = self.open(**self.opts)
+        self.backend.items = iter([skill(), {"tool":{"op":"skill","name":"broad"}},
+                                   {"tool":{"op":"read","path":"docs/guide.md","first":1,"last":1}}])
+        with patch.object(bot.browser, "read", wraps=bot.browser.read) as read:
+            bot.handle(self.mm.send("evaluate"))
+            read.assert_not_called()
+        self.assertIn('"allowed_file_tools": ["list"]', self.backend.prompts[-1])
+        self.assertEqual(self.mm.replies[-1]["message"], owner_files.DENIED)
+        self.assertIn("read", bot.browser.profile.permitted())
+        self.assertFalse(bot.browser.profile.used)
+
+    def test_invalid_skill_limits_rejected(self):
+        for tools in (["shell"], ["mcp"], ["pi_grep"], "list", [{}]):
+            self.config["skills"]["review"]["tools"] = tools
+            with self.assertRaises(ValueError):
+                ro.Profile(owner_files.Browser(self.opts["read_roots"]), self.config)
+
+    def test_skill_cannot_resume_preexisting_search(self):
+        self.config["skills"]["review"]["tools"] = ["next"]
+        for i in range(30):
+            (self.docs/f"sample{i}.md").touch()
+        bot = self.open(**self.opts)
+        self.addCleanup(bot.browser.expire, True)
+        self.backend.items = iter([{"tool":{"op":"list","path":"docs"}}, skill(), {"tool":{"op":"next"}}])
+        bot.handle(self.mm.send("review"))
+        self.assertEqual(self.mm.replies[-1]["message"], owner_files.DENIED)
+        self.assertIsNone(bot.browser.cursor)
+
+    def test_capability_report_uses_actual_route_and_no_local_path(self):
+        bot = self.open(**self.opts)
+        bot.handle(self.mm.send("!help", props={"disable_group_highlight": True}))
+        report = self.mm.replies[-1]["message"]
+        self.assertIn("review", report)
+        self.assertIn("未启用 Pi SDK", report)
+        self.assertNotIn(str(self.docs), report)
+        self.assertFalse(self.backend.prompts)
+
+    def test_unverified_direct_answer_cannot_bypass_missing_native_tool(self):
+        bot = self.open(**self.opts)
+        self.backend.items = iter([{"answer":"fabricated result"}])
+        bot.handle(self.mm.send("synthetic request"))
+        self.assertEqual(self.mm.replies[-1]["message"], owner_files.DENIED)
+        self.assertEqual(len(self.backend.prompts), 1)
+
+    def test_no_windows_process_without_verified_isolation(self):
+        with patch.object(ro.sys, "platform", "win32"), patch.object(ro.subprocess, "run") as run:
+            with self.assertRaises(ValueError):
+                ro.PiReader(dict(node="C:/Synthetic/node.exe", sdk="C:/Synthetic/sdk"))
+            run.assert_not_called()

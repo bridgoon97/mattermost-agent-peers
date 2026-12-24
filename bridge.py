@@ -385,6 +385,7 @@ class Bridge:
         if not self.memory:
             self.db.execute("DROP TABLE IF EXISTS project_notes")
             self.db.execute("DROP TABLE IF EXISTS auto_topics")
+            self.db.execute("DROP TABLE IF EXISTS note_scope")
         # Retain claim IDs for replay protection, never reuse stale cached text.
         self.db.execute("UPDATE seen SET question='',answer=NULL WHERE question<>'' OR answer IS NOT NULL")
         self.db.commit()
@@ -487,6 +488,8 @@ class Bridge:
         if action:
             try:
                 task, content = browser.query(action, scope)
+            except owner_files.NativeUnavailable:
+                task, content = owner_files.UNAVAILABLE, None
             except (ValueError, OSError):
                 task, content = owner_files.DENIED, None
             if content is not None:
@@ -626,7 +629,10 @@ class Bridge:
                         thread.verify_identity(uid);peer_names.append(name)
                     except (ValueError,OSError,KeyError): pass
             thread.verify()
-            reply=capabilities.describe(self.browser,peer_names,self.policy.files,
+            available = self.browser
+            if available and available.profile and not permissions.allowed(self.policy.rules, p["user_id"], root):
+                available = None
+            reply=capabilities.describe(available,peer_names,self.policy.files,
                     self.temporary.keys(),self.status_enabled)
             self.receipts.send(self.mm,p["id"],"reply",dict(channel_id=self.policy.channel,root_id=root,
                          message=neutral(reply,1800),props={"source_result":True}))

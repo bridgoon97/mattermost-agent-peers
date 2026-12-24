@@ -19,6 +19,11 @@ class WindowsTests(unittest.TestCase):
         self.profile = self.root / "private"
         winfiles.init(self.profile)
 
+    def test_profile_native_process_gate(self):
+        import readonly_profile
+        with self.assertRaises(ValueError):
+            readonly_profile.PiReader(dict(node="D:/Synthetic/node.exe", sdk="D:/Synthetic/sdk"))
+
     def test_lock_and_restart(self):
         path = self.profile / "state.db"
         lock, db = portable.state(path)

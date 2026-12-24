@@ -230,7 +230,7 @@ python3 unified.py "$base/config.json" --check &&
 
 ### 可选的路由只读配置与 Skill
 
-可在主人、指定同事、Bot 或项目路由单独设置 `readonly_profile`，默认关闭。先按[只读配置与审核流程](READONLY_PROFILE.zh-CN.md)检查目录和文件摘要，使用[主人示例](examples/readonly/owner.fragment.json)或[项目示例](examples/readonly/project.fragment.json)。由模型选择审核过的 Markdown，桥接独立核对权限。Windows 原生可使用文本模式。隔离 Pi SDK 读取仅在满足运行时条件的 Linux 环境启用。此配置不加载原生记忆、脚本、扩展或 MCP。
+可在主人、指定同事、Bot 或项目路由单独设置 `readonly_profile`，默认关闭。先按[只读配置与审核流程](READONLY_PROFILE.zh-CN.md)检查目录和文件摘要，使用[主人示例](examples/readonly/owner.fragment.json)或[项目示例](examples/readonly/project.fragment.json)。由模型选择审核过的 Markdown，桥接独立核对权限。Windows 原生可使用文本模式。隔离 Pi SDK 的 read、ls 和 find 仅在满足运行时条件的 Linux 环境启用。发 `!help` 可查看本路由实际可用能力。Skill 可用 `tools` 列表收紧本轮后续文件操作。此配置不加载原生记忆、脚本、扩展或 MCP。
 
 ### 3. 原生工具只给主人，并不等于操作系统沙箱
 
@@ -294,6 +294,8 @@ python3 unified.py "$base/config.json" --check &&
 只有明确 @Bot 且拥有原线程静态调用权的维护者短文本才可入选。模型模式最多保留 10 条手动和自动笔记，满额后需先删除或等待过期。模型可能漏选、误选或不支持该字段。获选的是**整条人类发言**（去掉开头的 Bot 提及），请勿把敏感内容混入项目陈述。模型不写入自己的总结。原帖变化、原调用权撤销或频道成员集合变化后，在下次复核时移除失效的模型笔记。
 
 `automatic: true` 沿用关键词自动提取，`false` 或省略只保留手动笔记。**切换自动模式或关闭自动提取会在启动时清除旧模式的自动笔记**，同项目的手动笔记保留。仅项目路由支持 `"model"`。
+
+手动、关键词和模型筛选的项目笔记均复核原帖、静态调用权、作者身份及原始受众。仅获得临时调用权的请求不能查询、保存或清除跨线程笔记。升级后，旧模型笔记沿用既有受众摘要。未记录原受众的旧手动和关键词笔记不再自动引用，不占用有效笔记名额，指针保留至过期或清空。需要继续使用时，请维护者在当前受众下重新确认并发帖。
 
 ## 五、快速验收与常见问题
 

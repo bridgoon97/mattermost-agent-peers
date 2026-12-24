@@ -366,6 +366,8 @@ class Dialog(OwnerDM):
         elif action:
             try:
                 task, content = self.browser.query(action, scope)
+            except owner_files.NativeUnavailable:
+                task, content = owner_files.UNAVAILABLE, None
             except (OSError, ValueError):
                 task, content = owner_files.DENIED, None
             if content is not None:
@@ -398,14 +400,14 @@ class Dialog(OwnerDM):
         verify()
         extra = dict(root_id=chain[0], props={"dialog_done": True}) if chain else {}
         refs = self.browser.read_files or self.browser.references
-        if refs and result != owner_files.DENIED:
+        if refs and result not in (owner_files.DENIED, owner_files.UNAVAILABLE):
             self.browser.check_references(refs)
             verify()
         sent = self.deliver(result, **extra)
-        if refs and result != owner_files.DENIED:
+        if refs and result not in (owner_files.DENIED, owner_files.UNAVAILABLE):
             sources = tuple((row["id"], project_scope.digest(row)) for row in (post, sent))
             self.file_context = (time.monotonic()+180, sources, refs)
-        elif prior and result != owner_files.DENIED:
+        elif prior and result not in (owner_files.DENIED, owner_files.UNAVAILABLE):
             self.file_context = prior
         return True
 

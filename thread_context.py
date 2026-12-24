@@ -164,6 +164,7 @@ class Memory:
             raise ValueError("Invalid project memory settings")
         db.execute("""CREATE TABLE IF NOT EXISTS project_notes(
             project TEXT, post TEXT PRIMARY KEY, root TEXT, author TEXT, expires INTEGER)""")
+        db.execute("CREATE TABLE IF NOT EXISTS note_scope(post TEXT PRIMARY KEY, binding TEXT NOT NULL)")
         db.execute("CREATE TABLE IF NOT EXISTS auto_topics(topic TEXT PRIMARY KEY, post TEXT UNIQUE)")
         db.execute("DELETE FROM project_notes WHERE project<>?", (self.project,))
         if not self.auto:
@@ -174,16 +175,24 @@ class Memory:
                        (self.model_select,))
         self.commit_notes()
 
+    @staticmethod
+    def static(thread, row):
+        from permissions import allowed
+        return allowed(thread.policy.rules, row["user_id"], row.get("root_id") or row["id"])
+
+    def bind(self, thread):
+        row = thread.post
+        self.db.execute("INSERT INTO note_scope VALUES(?,?)", (row["id"], self.binding(thread, row)))
+
     def commit_notes(self):
+        self.db.execute("DELETE FROM note_scope WHERE post NOT IN (SELECT post FROM project_notes)")
         self.db.execute("DELETE FROM auto_topics WHERE post NOT IN (SELECT post FROM project_notes)")
         self.db.commit()
 
     def candidate(self, thread, row):
-        from permissions import allowed
         from recall import eligible_note
         if (not self.model_select or row.get("user_id") not in self.writers
-                or not client_post(row) or not allowed(thread.policy.rules, row["user_id"],
-                                                       row.get("root_id") or row["id"])):
+                or not client_post(row) or not self.static(thread, row)):
             return None
         match = thread.policy.mention.fullmatch(row["message"].strip())
         if match and match[1].strip().isprintable() and eligible_note(match[1].strip()):
@@ -196,6 +205,8 @@ class Memory:
         return "model:" + hashlib.sha256((digest(row)+audience(thread)).encode()).hexdigest()
 
     def read(self, thread):
+        if not self.static(thread, thread.post):
+            return []
         now = int(time.time())
         db = self.db
         db.execute("DELETE FROM project_notes WHERE expires<=?", (now,))
@@ -203,6 +214,14 @@ class Memory:
         notes = []
         for ident, root, author, expires in db.execute(
                 "SELECT post,root,author,expires FROM project_notes ORDER BY rowid DESC").fetchall():
+            binding = db.execute("SELECT binding FROM note_scope WHERE post=?", (ident,)).fetchone()
+            if not binding:
+                # Existing model-selected notes already carry a binding. Never infer
+                # earlier audiences for manual or keyword notes from current membership.
+                binding = db.execute("SELECT topic FROM auto_topics WHERE post=? AND topic LIKE 'model:%'",
+                                     (ident,)).fetchone()
+                if not binding:
+                    continue
             valid = author in self.writers & thread.allowed
             if valid:
                 try:
@@ -212,7 +231,8 @@ class Memory:
                                          row.get("message", "").strip())
                     automatic = db.execute("SELECT topic FROM auto_topics WHERE post=?", (ident,)).fetchone()
                     text = self.extract(row, thread, automatic[0]) if automatic else (match[1] if match else None)
-                    valid = (text and safe(row) and row["id"] == ident and row["user_id"] == author
+                    valid = (text and client_post(row) and row["id"] == ident and row["user_id"] == author
+                             and self.static(thread, row) and binding[0] == self.binding(thread, row)
                              and row["channel_id"] == thread.policy.channel and (row.get("root_id") or ident) == root
                              and thread.valid_root(original, root) and not original.get("edit_at")
                              and row["create_at"]//1000 + self.ttl > now)
@@ -221,6 +241,7 @@ class Memory:
                         raise
                     valid = False
             if valid:
+                thread.verify_identity(author)
                 notes.append({"post": ident, "text": text, "expires": expires})
             else:
                 db.execute("DELETE FROM project_notes WHERE post=?", (ident,))
@@ -232,7 +253,6 @@ class Memory:
         if self.model_select:
             text = self.candidate(thread, row)
             if text and topic == self.binding(thread, row):
-                thread.verify_identity(row["user_id"])
                 return text
         elif self.auto:
             match = thread.policy.mention.fullmatch(row.get("message", "").strip())
@@ -243,7 +263,7 @@ class Memory:
     def remember(self, question, thread, selected=None):
         from recall import fact
         row = thread.post
-        if not self.auto or row["user_id"] not in self.writers or not safe(row):
+        if not self.auto or row["user_id"] not in self.writers or not client_post(row) or not self.static(thread, row):
             return
         if self.model_select:
             if selected != row["id"] or self.candidate(thread, row) != question:
@@ -257,12 +277,16 @@ class Memory:
         self.db.execute("DELETE FROM auto_topics WHERE post NOT IN (SELECT post FROM project_notes)")
         self.db.execute("DELETE FROM project_notes WHERE post IN (SELECT post FROM auto_topics WHERE topic=?)",
                         (topic,))
-        if self.db.execute("SELECT count(*) FROM project_notes").fetchone()[0] < 10:
+        # Unbound legacy pointers are quarantined until expiry, not active notes.
+        if self.db.execute("""SELECT count(*) FROM project_notes
+                              WHERE post IN (SELECT post FROM note_scope)
+                                 OR post IN (SELECT post FROM auto_topics WHERE topic LIKE 'model:%')""").fetchone()[0] < 10:
             self.db.execute("INSERT OR REPLACE INTO auto_topics VALUES(?,?)", (topic, row["id"]))
+            self.bind(thread)
             self.db.execute("INSERT INTO project_notes VALUES(?,?,?,?,?)",
                             (self.project, row["id"], thread.root, row["user_id"],
                              row["create_at"]//1000 + self.ttl))
-        self.db.commit()
+        self.commit_notes()
 
     def command(self, question, thread):
         row = thread.post
@@ -270,7 +294,7 @@ class Memory:
         op = management(question)
         if not op and question.split()[0] != "!remember":
             return None
-        if row["user_id"] not in self.writers or not safe(row):
+        if row["user_id"] not in self.writers or not client_post(row) or not self.static(thread, row):
             return "Memory operation unavailable."
         if op and op[0] == "reset":
             return "Use the thread reset command with an authorized human account."
@@ -289,6 +313,7 @@ class Memory:
         if op and op[0] == "list":
             return "Saved note posts: " + (", ".join(n["post"] for n in notes) or "none")
         if re.fullmatch(r"!remember[ \t]+.{1,320}", question) and len(notes) < 10:
+            self.bind(thread)
             self.db.execute("INSERT INTO project_notes VALUES(?,?,?,?,?)",
                             (self.project, row["id"], thread.root, row["user_id"],
                              row["create_at"]//1000 + self.ttl))
