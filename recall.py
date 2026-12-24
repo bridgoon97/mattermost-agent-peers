@@ -11,10 +11,14 @@ def digest(text):
     return hashlib.sha256("".join(text.casefold().split()).encode()).hexdigest()
 
 
+def eligible_note(text):
+    return (1 <= len(text) <= 320 and "\n" not in text and not text.startswith("!")
+            and not re.search(r"[?？]|password|secret|token|api[_ -]?key|密码|口令|密钥|凭证", text, re.I))
+
+
 def fact(text):
     """Only take short declarative user statements. Last value wins per topic."""
-    if (not 1 <= len(text) <= 320 or "\n" in text or text.startswith("!")
-            or re.search(r"[?？]|password|secret|token|api[_ -]?key|密码|口令|密钥|凭证", text, re.I)):
+    if not eligible_note(text):
         return None
     explicit = re.match(r"^(?:请?记住|remember\b|以后|从现在起|我们决定|我们确定|我喜欢|我偏好|待办|TODO|decision\b|preference\b|I prefer\b)[：:，,\s]*", text, re.I)
     value = text[explicit.end():].strip() if explicit else text

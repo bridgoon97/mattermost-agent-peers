@@ -1,0 +1,6 @@
+{
+  "pi_sdk": {
+    "sdk": "/opt/REPLACE/pi-coding-agent",
+    "node": "/opt/REPLACE/node"
+  }
+}

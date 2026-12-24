@@ -48,9 +48,12 @@ class Tasks:
         try:return self.db.execute(query,args).fetchall()
         finally:self.db.row_factory=old
 
-    def tidy(self):
+    def expire_queued(self):
         cutoff=int(time.time()*1000)-TTL
         self.db.execute("UPDATE task_fifo SET state='expired' WHERE state='queued' AND stamp<?",(cutoff,));self.db.commit()
+
+    def tidy(self):
+        self.expire_queued()
         for row in self.rows("SELECT * FROM task_fifo WHERE mark=1 AND state<>'queued' ORDER BY stamp LIMIT 16"):
             try:self.clear(row)
             except (OSError,ValueError,KeyError):pass
@@ -66,10 +69,14 @@ class Tasks:
         if not -5000<=int(time.time()*1000)-post['create_at']<=TTL:return
         cancel=CANCEL.fullmatch(text) if human and client_post(post) else None
         listing=LIST.fullmatch(text) if human and client_post(post) else None
+        self.expire_queued()
         if cancel or listing:
             # Claim control message before side effects; no model call or replay.
             if self.receipts.db.execute("SELECT 1 FROM delivery_receipts WHERE event=? AND purpose='queue-control'",(event,)).fetchone():return
-            rows=self.rows('SELECT * FROM task_fifo WHERE actor=? AND root=? AND channel=? AND scope=? ORDER BY stamp DESC LIMIT 16',(actor,root,post['channel_id'],scope))
+            # All pending tasks fit the queue limit, even after many cancellations.
+            rows=self.rows("""SELECT * FROM task_fifo WHERE actor=? AND root=? AND channel=? AND scope=?
+                              ORDER BY (state='queued') DESC, stamp DESC, post DESC LIMIT 16""",
+                           (actor,root,post['channel_id'],scope))
             if listing:
                 answer='Your route tasks: '+('\n'.join(r['post']+' '+r['state'] for r in rows) if rows else 'none')
             else:
@@ -112,9 +119,13 @@ class Tasks:
         except OSError:
             # Leave queued for a bounded transport retry; no inference yet.
             return
-        self.db.execute("UPDATE task_fifo SET state='running' WHERE post=? AND state='queued'",(event,));self.db.commit()
         try:self.clear(row)
         except (ValueError,OSError,KeyError):pass
+        # Fetch, authorization and reaction cleanup may have consumed the TTL.
+        self.expire_queued()
+        claimed=self.db.execute("UPDATE task_fifo SET state='running' WHERE post=? AND state='queued'",(event,)).rowcount
+        self.db.commit()
+        if not claimed:return
         try:
             handle(post)
         finally:

@@ -138,3 +138,100 @@ class ContextTests(unittest.TestCase):
         with patch.object(self.backend, "ask", side_effect=change), self.assertRaises(ValueError):
             self.ask("read team/file.py")
         self.assertNotIn("never send", str(self.mm.published))
+
+    def model_mode(self):
+        self.cfg["project_memory"]["automatic"] = "model"
+        self.restart()
+
+    def select(self, message, **changes):
+        row = self.mm.post(HUMAN, "@hermes-peer "+message, create_at=int(time.time()*1000))
+        output = dict(answer="synthetic model answer", remember_post=row["id"])
+        output.update(changes)
+        self.backend.items = iter([output] + [{"answer": "ok"}]*10)
+        self.bot.handle(row)
+        return row
+
+    def test_model_choice_uses_one_call_and_only_original_across_restart(self):
+        self.model_mode()
+        text = "周五冻结接口，周一切换流量"
+        row = self.select(text)
+        self.assertEqual(len(self.backend.prompts), 1)
+        self.assertIn('"candidate_post": "'+row["id"]+'"', self.backend.prompts[0])
+        self.assertEqual(self.mm.published[-1]["message"], "synthetic model answer")
+        for table in ("auto_topics", "project_notes"):
+            rows = self.bot.db.execute("SELECT * FROM "+table).fetchall()
+            self.assertEqual(len(rows), 1)
+            self.assertNotIn(text, str(rows))
+            self.assertNotIn("synthetic model answer", str(rows))
+        self.restart()
+        self.ask("何时上线？")
+        self.assertIn(text, self.backend.prompts[-1])
+        self.assertNotIn("synthetic model answer", self.backend.prompts[-1])
+        self.ask("!memory")
+        self.assertIn(row["id"], self.mm.published[-1]["message"])
+        self.ask("!forget "+row["id"])
+        self.ask("何时上线？")
+        self.assertNotIn(text, self.backend.prompts[-1])
+        self.assertFalse(self.bot.db.execute("SELECT post FROM auto_topics").fetchall())
+
+    def test_selection_rejects_forgery_extra_content_and_implicit_rules(self):
+        self.model_mode()
+        self.select("first statement", remember_post=OUTSIDE)
+        self.select("second statement", summary="fabricated")
+        self.select("third statement", request_source="docs")
+        self.ask("unit = no fallback")
+        for message in ("凭证不应复制", "是否确认？", "multiple\nlines", "x"*321):
+            self.select(message)
+            self.assertNotIn("candidate_post", self.backend.prompts[-1])
+        self.assertFalse(self.bot.db.execute("SELECT post FROM project_notes").fetchall())
+
+    def test_model_notes_bound_to_source_audience_and_mode(self):
+        self.model_mode()
+        row = self.select("freeze on Friday")
+        row["message"] = "@hermes-peer changed without edit marker"
+        self.ask("when?")
+        self.assertNotIn("changed without edit marker", self.backend.prompts[-1])
+        self.select("synthetic audience fact")
+        self.mm.members.remove(B)
+        self.ask("when?")
+        self.assertNotIn("synthetic audience fact", self.backend.prompts[-1])
+        self.ask("!remember manual fact")
+        self.select("automatic fact")
+        self.cfg["project_memory"]["automatic"] = False
+        self.restart()
+        self.ask("when?")
+        self.assertIn("manual fact", self.backend.prompts[-1])
+        self.assertNotIn("automatic fact", self.backend.prompts[-1])
+
+    def test_no_selection_for_peer_or_non_curator(self):
+        self.cfg["human_ids"].append(OUTSIDE)
+        self.mm.who[OUTSIDE] = dict(id=OUTSIDE, is_bot=False)
+        self.mm.members.add(OUTSIDE)
+        self.model_mode()
+        root = self.mm.post(HUMAN, "root")["id"]
+        for actor, props in [(OUTSIDE, {}), (B, {"peer_qa_v1": True})]:
+            row = self.mm.post(actor, "@hermes-peer project statement", root, props,
+                               create_at=int(time.time()*1000))
+            self.backend.items = iter([dict(answer="ok", remember_post=row["id"])])
+            count = len(self.backend.prompts)
+            self.bot.handle(row)
+            self.assertEqual(len(self.backend.prompts), count+1)
+            self.assertNotIn("candidate_post", self.backend.prompts[-1])
+        self.assertFalse(self.bot.db.execute("SELECT post FROM project_notes").fetchall())
+
+    def test_model_selection_requires_confirmed_delivery(self):
+        self.model_mode()
+        with patch.object(self.bot.receipts, "send", side_effect=OSError("synthetic failure")):
+            with self.assertRaises(OSError):
+                self.select("freeze on Friday")
+        self.assertFalse(self.bot.db.execute("SELECT post FROM project_notes").fetchall())
+
+    def test_model_selection_rechecks_original_address_permission(self):
+        self.model_mode()
+        row = self.select("freeze on Friday")
+        root = self.mm.post(HUMAN, "new root")["id"]
+        self.cfg["addressing"] = {HUMAN: [root]}
+        self.restart()
+        self.ask("when?", root)
+        self.assertNotIn("freeze on Friday", self.backend.prompts[-1])
+        self.assertFalse(self.bot.db.execute("SELECT post FROM project_notes WHERE post=?", (row["id"],)).fetchall())

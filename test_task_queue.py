@@ -59,3 +59,31 @@ class QueueTests(unittest.TestCase):
         def fail(p):raise OSError('uncertain synthetic failure')
         with self.assertRaises(OSError):self.tasks.run_next(self.candidate,fail)
         self.assertEqual(self.state(one),'uncertain');self.tasks.run_next(self.candidate,self.handle);self.assertFalse(self.started)
+
+    def test_cancel_sees_older_pending_tasks_beyond_recent_history(self):
+        first=self.mm.post(HUMAN,'first')
+        self.offer(first)
+        for _ in range(16):
+            p=self.mm.post(HUMAN,'later')
+            self.offer(p)
+            self.offer(self.mm.post(HUMAN,'取消任务 '+p['id']))
+        second=self.mm.post(HUMAN,'second')
+        self.offer(second)
+        self.offer(self.mm.post(HUMAN,'取消任务'))
+        self.assertEqual(self.state(second),'queued')
+        self.offer(self.mm.post(HUMAN,'查看队列'))
+        self.assertIn(first['id'],self.notices[-1])
+        self.offer(self.mm.post(HUMAN,'取消任务 '+first['id']))
+        self.assertEqual(self.state(first),'canceled')
+
+    def test_expiry_during_candidate_check_prevents_dispatch(self):
+        from unittest.mock import patch
+        p=self.mm.post(HUMAN,'slow check')
+        self.offer(p)
+        with patch('task_queue.time.time',return_value=p['create_at']/1000) as clock:
+            def slow_check(post):
+                clock.return_value+=181
+                return self.candidate(post)
+            self.tasks.run_next(slow_check,self.handle)
+        self.assertFalse(self.started)
+        self.assertEqual(self.state(p),'expired')

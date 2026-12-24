@@ -1,0 +1,17 @@
+{
+  "project": {
+    "read_roots": {
+      "docs": "D:/REPLACE/TeamDocs"
+    },
+    "readonly_profile": {
+      "mode": "read_only",
+      "skills": {
+        "review": {
+          "path": "docs/review.md",
+          "description": "核对方案依据、风险与待确认事项",
+          "sha256": "d9091c10911a3e8655f13f39a3b4cc69320616be7ebed0dc45bc689db4bbe31a"
+        }
+      }
+    }
+  }
+}

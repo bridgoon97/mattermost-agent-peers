@@ -59,6 +59,14 @@ class WindowsTests(unittest.TestCase):
         self.addCleanup(link.rmdir)
         with self.assertRaises(OSError):
             self.win.read_bytes(link / file.name, 20)
+        from owner_files import Browser
+        import readonly_profile
+        import hashlib
+        browser = Browser({"docs": str(self.root)})
+        skill = dict(path="docs/junction/note.md", description="Synthetic",
+                     sha256=hashlib.sha256(b"synthetic").hexdigest())
+        with self.assertRaises((OSError, ValueError)):
+            readonly_profile.Profile(browser, dict(mode="read_only", skills={"review": skill}))
         with self.win.opened(file, read=True):
             with self.assertRaises(OSError):
                 file.rename(self.profile / "other.md")

@@ -170,6 +170,7 @@ class Store:
             return 'No active matching preview. Request a fresh review.'
         self.verify(mm,row)
         owner_verify()
+        now=int(time.time())  # Live checks can outlast either deadline.
         changed=self.db.execute("UPDATE permissions SET state='active',until=?,confirmed=?,nonce=NULL WHERE id=? AND state='pending' AND nonce=? AND preview_until>? AND until>?",
                                 (now+row['ttl'],now,rid,checksum(nonce),now,now)).rowcount; self.db.commit()
         if not changed: return 'Preview expired or already used.'
@@ -189,11 +190,18 @@ class Store:
         changes=self.db.execute('SELECT stamp,action,reason,actor,root FROM permission_audit ORDER BY n DESC LIMIT 4 OFFSET ?',((page-1)*4,)).fetchall()
         return 'Current/recent grants (UTC expiry epoch), page '+str(page)+':\n'+ '\n'.join(' '.join(map(str,r)) for r in grants)+'\nRecent audit metadata:\n'+'\n'.join(' '.join(map(str,r)) for r in changes)+'\nMore: permission audit '+str(page+1)
 
+    def _still_active(self,row):
+        # Owner DM can revoke through a separate connection during network I/O.
+        return self.db.execute(
+            "SELECT 1 FROM permissions WHERE id=? AND state='active' AND until>? AND ceiling=?",
+            (row['id'],int(time.time()),self.ceiling)).fetchone() is not None
+
     def usable(self,mm,thread,alias):
         self.tidy(); rows=self.db.execute("SELECT * FROM permissions WHERE actor=? AND root=? AND alias=? AND state='active' AND until>? ORDER BY confirmed DESC LIMIT 1",(thread.post['user_id'],thread.root,alias,int(time.time()))).fetchall()
         if not rows: raise ValueError('No active grant')
         row=rows[0]; self.verify(mm,row); thread.verify()
         if canonical(sorted(thread.audience))!=row['audience']: raise ValueError('Audience changed')
+        if not self._still_active(row): raise ValueError('Grant expired or revoked')
         return row['id']
 
     def has_address(self,mm,actor,root):
@@ -202,4 +210,4 @@ class Store:
         if row is None: return False
         try: self.verify(mm,row)
         except (ValueError,OSError,KeyError): return False
-        return True
+        return self._still_active(row)

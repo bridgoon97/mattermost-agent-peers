@@ -135,3 +135,42 @@ class TestPermissions(unittest.TestCase):
             owner={'user_id':HUMAN,'channel_id':DM},project={'channel_id':CHANNEL})
         tasks,_=routes(cfg);project=tasks[0][1]
         self.assertEqual(project['human_ids'],[HUMAN]);self.assertEqual(project['peers'],{});self.assertEqual(project['addressing'],{HUMAN:'all'})
+
+    def test_preview_expires_during_owner_verification(self):
+        self.project_post('request permission address')
+        store=self.owner.permissions
+        rid=store.db.execute('SELECT id FROM permissions').fetchone()[0]
+        preview=self.owner_post('review grant '+rid)
+        nonce=re.search(r'confirm grant [a-f0-9]{24} ([a-f0-9]{16})',preview)[1]
+        deadline=store.get(rid)['preview_until']
+        with patch('permissions.time.time',return_value=deadline-1) as clock:
+            store.confirm(self.mm.turn(A),rid,nonce,'x'*26,
+                          lambda: setattr(clock,'return_value',deadline))
+        self.assertEqual(store.get(rid)['state'],'pending')
+
+    def test_address_revoked_during_live_checks(self):
+        first=self.project_post('request permission address')
+        rid=self.approve(first['id'])
+        store=self.bridge.permissions
+        verify=store.verify
+        def revoke_after_lookup(mm,row):
+            verify(mm,row)
+            self.owner.permissions.revoke(rid,'x'*26)
+        with patch.object(store,'verify',revoke_after_lookup):
+            self.assertFalse(store.has_address(self.mm.turn(A),HUMAN,first['id']))
+
+    def test_read_revoked_during_final_thread_check(self):
+        first=self.project_post('request permission address')
+        self.approve(first['id'])
+        self.project_post('request permission sample',first['id'])
+        rid=self.approve(first['id'])
+        post=self.mm.post(HUMAN,'@hermes-peer use grant sample read sample/data.txt',
+                          first['id'],create_at=int(time.time()*1000))
+        mm=self.mm.turn(A)
+        thread=Thread(mm,self.bridge.policy,post)
+        verify=thread.verify
+        def revoke_after_lookup():
+            verify()
+            self.owner.permissions.revoke(rid,'x'*26)
+        with patch.object(thread,'verify',revoke_after_lookup), self.assertRaises(ValueError):
+            self.bridge.permissions.usable(mm,thread,'sample')

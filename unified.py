@@ -36,7 +36,7 @@ def routes(cfg):
     channels, people, bots = set(), set(), {}
     if project is not None:
         if set(project) - {"channel_id", "human_ids", "peers", "reference_path",
-                           "read_roots", "project_search", "project_files", "project_memory", "approval_requests", "runtime", "status_updates", "addressing", "temporary_read_roots", "allow_temporary_addressing", "auto_follow", "reference_catalog", "task_queue"}:
+                           "read_roots", "project_search", "project_files", "project_memory", "approval_requests", "runtime", "status_updates", "addressing", "temporary_read_roots", "allow_temporary_addressing", "auto_follow", "reference_catalog", "task_queue", "readonly_profile"}:
             raise ValueError("Unexpected project privilege")
         # New project with no explicit actor allowlist is owner-only. Existing explicit lists retain their meaning.
         project=dict(project)
@@ -66,9 +66,9 @@ def routes(cfg):
         if item is not cfg["owner"] and role not in ("human", "bot"):
             raise ValueError("Invalid DM role")
         allowed = {"user_id", "channel_id", "ttl_seconds", "automatic", "calls_per_hour",
-                   "search", "files", "runtime", "budget", "read_roots", "status_updates", "addressing", "task_queue"}
+                   "search", "files", "runtime", "budget", "read_roots", "status_updates", "addressing", "task_queue", "readonly_profile"}
         if role == "owner":
-            allowed.update({"sources", "native_tools", "owner_harness"})
+            allowed.update({"sources", "native_tools", "owner_harness", "reference_catalog"})
         else:
             allowed.add("kind")
             if role == "bot":
@@ -96,12 +96,38 @@ def routes(cfg):
         result.append((role, dm, item))
     if len(result) > 16:
         raise ValueError("Too many routes")
+    if any("readonly_profile" in (cfg if role == "project" else opts) for role,cfg,opts in result):
+        # Protect state and prevent implicit reuse of another route's file tree.
+        seen = [folder]
+        for role, route, opts in result:
+            item = route if role == "project" else opts
+            sdk = item.get("readonly_profile", {})
+            if not isinstance(sdk, dict):
+                raise ValueError("Expected restricted profile settings")
+            if "pi_sdk" in sdk:
+                runtime = sdk["pi_sdk"]
+                if not isinstance(runtime, dict) or set(runtime) != {"node", "sdk"}:
+                    raise ValueError("Expected pinned SDK and Node paths")
+                seen.extend(Path(name) for name in runtime.values())
+        for role, route, opts in result:
+            item = route if role == "project" else opts
+            roots = item.get("read_roots", {})
+            paths = list(roots.values() if isinstance(roots, dict) else roots)
+            paths.extend(item.get("temporary_read_roots", {}).values())
+            for raw in paths:
+                path = owner_files.path_of(raw)
+                if any(path.is_relative_to(old) or old.is_relative_to(path) for old in seen):
+                    raise ValueError("Restricted profiles require disjoint roots and state")
+                seen.append(path)
     return result, bots
 
 
 def runtimes(tasks, profile, state_dir):
     """Share model selection, never the actual API endpoint or writable Pi home."""
     ports, credentials, folders = set(), set(), [Path(state_dir).resolve(strict=True)]
+    if profile["kind"] == "pi" and any(
+            "readonly_profile" in (route if role == "project" else opts) for role, route, opts in tasks):
+        raise ValueError("Restricted profiles require a verified tool-free backend, not Pi CLI")
     for _, cfg, options in tasks:
         settings = options.get("runtime", {})
         hermes = profile["kind"] == "hermes"
